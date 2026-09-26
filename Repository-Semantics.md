@@ -116,3 +116,81 @@ Scenario: A deletes directory `d` (Move to TRASH); concurrently B moves `d` (or 
 | 10 | move `x` to `/b/x`; B: move `x` to `/x`; C: move `x` to `/b/z` (all three concurrent) | (see A) | `/b/z` (C greatest wins) | same-node-move: winner C, loser A; winner C, loser B (2 conflicts, one per loser) |
 | 11 | delete `b` | (causally after seeing it) move `x` into trashed `b` | `b`, `x` in TRASH subtree, not live; `/a/` live | none (move into trashed dir is allowed, 2.2) |
 Row 8 shows cycle skips in 2.4 only arise from concurrency. Rows 5, 6, 9 cover move-vs-delete; row 1 covers cycles; rows 1, 2, 6, 10 show losing moves recorded as conflicts; row 10 covers 3+ concurrent moves; rows 7, 11 cover moves into a trashed directory.
+
+## 3 Version model
+Inputs: §1, §2, Architecture, Discussion #6, Issue #11. Labels as above. Notation: `deps*(o)` = transitive deps of `o`; `a ≺ b` iff `a ∈ deps*(b)` (causal order); `<` = the total order of 2.1 (extends `≺`).
+
+### 3.1 Version identity
+- **[decision-proposal]** A **version** is a *causally closed* op set `V`: `o ∈ V ⇒ deps(o) ⊆ V`. The empty set is the **genesis** version (state `S0`, 2.3). Only causally closed sets are versions; a replica's applied op set is always one, because ops are applied only after their deps (2.1).
+- **[decision-proposal]** A version is **named by its frontier** `F(V) = {o ∈ V | no o' ∈ V with o ≺ o'}` (its maximal ops), written canonically as the list of OpIds sorted by `<`. `F(∅) = {}`. The frontier uniquely determines the version: `V = F(V) ∪ ⋃_{f ∈ F(V)} deps*(f)` (down-closure), since every op in a finite causally closed set is below some maximal op.
+- Why frontier, not content hash, as the identity:
+  - *Deterministic across replicas*: it depends only on the op set and OpIds, not on any byte encoding, so no canonical serialization (wire format, out of scope) is needed yet.
+  - *Cheap*: size = number of concurrent heads (usually 1 to a few), updated in O(|deps|) per op; comparison needs only membership tests (3.2). A hash would need to be recomputed per version and cannot answer ancestor/concurrent questions by itself.
+  - *Same shape as `deps`*: an op's `deps` is exactly the frontier of the author's version at authoring time (2.1), so "the version an op was made against" is already named this way.
+  - Cost / limitation: a frontier names a version only relative to an op store that can resolve its OpIds; it does not detect a peer that reuses an OpId for different payloads (violating 2.6 #1).
+- **[open question]** Optional integrity digest per version (e.g. hash over the canonical encoding of the op set, or a Merkle-DAG hash where each op hashes its payload and its deps' hashes). Useful against buggy/malicious peers and for fast sync equality checks. Depends on the wire format; decide with the sync model (section 5).
+- **[decision-proposal]** Derived **version vector** `VV(V): ReplicaId → Counter`, `VV(V)[r] = max{c | (c, r) ∈ V}` (absent = 0). Because each op's deps include the author's current frontier, a replica's own ops form a causal chain; so a causally closed `V` contains, for each replica `r`, exactly the ops of `r` with `Counter ≤ VV(V)[r]`. Hence `VV` also determines `V` (given the store). It is a summary for sync, not the identity: its size grows with the number of replicas ever seen, while the frontier stays small. (Counters of one replica are not contiguous because of the Lamport rule, so `VV[r] = c` does not mean `c` ops.)
+
+### 3.2 Comparison and merge
+- **[decision-proposal]** Comparison is op-set inclusion. For versions `V1`, `V2`:
+  - `equal` iff `V1 = V2` iff `F(V1) = F(V2)`;
+  - `V1` is an **ancestor** of `V2` iff `V1 ⊊ V2` iff every `f ∈ F(V1)` is in `V2` and `F(V1) ≠ F(V2)`; `descendant` is the converse;
+  - **concurrent** otherwise (neither contains the other).
+  Equivalent test on vectors: `V1 ⊆ V2` iff `VV(V1) ≤ VV(V2)` pointwise.
+- **[decision-proposal]** **Merge** `V1 ⊔ V2 = V1 ∪ V2`. It is causally closed: if `o ∈ V1 ∪ V2`, then `o` is in some `Vi`, which is closed, so `deps(o) ⊆ Vi ⊆ V1 ∪ V2`. Its frontier is `F(V1 ⊔ V2) = max≺(F(V1) ∪ F(V2))` (drop any listed op that is below another listed op). Merging never creates an op: a merge is not recorded in the log. The next op authored on the merged version has `deps = F(V1 ⊔ V2)`, which is the git "merge commit" analogue.
+- **[decision-proposal]** **Common ancestor** `V1 ⊓ V2 = V1 ∩ V2` is also causally closed (both are closed), and is the greatest common ancestor. It is the natural "what both sides already have" point for sync (section 5) and for showing a diff since the fork. Versions form a distributive lattice under ⊆, with ⊔ as join and ⊓ as meet.
+- Merging versions needs no conflict resolution step at this level: all conflict handling is already in the deterministic fold (2.3–2.5), so the merged state is simply `State(V1 ∪ V2)`.
+
+### 3.3 State, conflicts and projection as functions of a version
+- **[decision-proposal]** `State(V) = fold(apply, S0, sort(V by <))` (2.3), `Conflicts(V)` = the derived conflict set of 2.4/2.5 evaluated on `V`, and `Projection(V) = project(State(V))` (1.5). They are defined only for causally closed `V`, so every rule that inspects "the state just before op `o`" sees all of `o`'s deps.
+- **[decision-proposal]** Version-level convergence: `F(VA) = F(VB) ⇒ VA = VB ⇒ State(VA) = State(VB) ∧ Conflicts(VA) = Conflicts(VB) ∧ Projection(VA) = Projection(VB)`. This is the Architecture invariant `Ops(A)==Ops(B) ⇒ State(A)==State(B)` restated: two replicas with the same frontier show the same tree, the same conflicts and the same working tree, regardless of delivery order (2.6 #3).
+- The converse does not hold: different versions may have equal states (e.g. a move followed by a move back). Version equality is history equality, not content equality.
+- **[decision-proposal]** Any past version can be reconstructed from the log by down-closure of its frontier and re-folding. Checkout of an old version is therefore a pure computation; it does not need stored snapshots (a stored state cache is an optimization with the same spec).
+
+### 3.4 Checkpoints and commits
+- **[decision-proposal]** A **checkpoint** is an immutable label `{name, frontier, author, note?}` that refers to a version. It is metadata beside the op log, not an op: it never changes `State`, and adding or removing it never changes any version. Two checkpoints with the same frontier refer to the same version. (Analogue: a git tag pointing at a commit; here every version is a "commit" by construction.)
+- **[decision-proposal]** A checkpoint is valid only if every OpId in its frontier is resolvable; a replica that lacks some of those ops treats it as pending until sync delivers them.
+- **[open question]** How checkpoint labels themselves replicate (a separate grow-only set, a LWW map from name to frontier, or ops in the log) and what happens when two replicas assign the same name to different frontiers. Belongs with the sync model.
+- **[escalation]** Does the user see explicit "commits" (named groupings of ops), or only a continuous history with optional checkpoints? Options:
+  - (A) *No user commits*: every op is history; users may create checkpoints (tags) on demand. Tradeoffs: simplest, matches the CRDT model and real-time editing, nothing to forget to commit; but history is fine-grained and noisy, and there is no natural unit for review, messages or revert.
+  - (B) *Commits as checkpoints with a message*: the user "commits" by creating a checkpoint on the current frontier. Ops keep syncing continuously between commits. Tradeoffs: familiar git-like log with messages at little semantic cost (a checkpoint is metadata); but a commit does not group ops atomically, so other replicas may see and build on half-finished work, and "revert a commit" must be defined as inverse ops over the ops between two frontiers.
+  - (C) *Commits as atomic transactions*: ops authored between "begin" and "commit" are published together and applied all-or-nothing (the Architecture pipeline's `Transaction` stage). Tradeoffs: clean units for review/revert and no half-finished states on peers; but it delays sharing (less real-time), needs a rule for concurrent transactions that partially conflict, and adds a buffering state per replica.
+  Planner-side note (not a decision): A or B keep §2 unchanged; C adds a grouping concept to the op envelope.
+- **[escalation]** Are version identities (frontiers / OpIds) shown to users (e.g. as short ids like git SHAs), or hidden behind checkpoint names and timestamps? Options: (A) show a short derived id: precise and copy-pasteable, but a frontier can have several OpIds, so the short form needs a defined encoding (and possibly the digest of 3.1); (B) hide them and show only checkpoints / relative times: friendlier, but users cannot refer to an arbitrary unlabelled version. Does not affect semantics.
+
+### 3.5 Testable properties
+1. **Closure**: every replica's applied op set is causally closed after every step of any delivery order (with buffering, 2.1).
+2. **Frontier determines version**: for any version `V`, `downclose(F(V)) = V`; and `F(V1) = F(V2) ⇔ V1 = V2`. Property: random histories, compare sets.
+3. **Frontier is an antichain**: no two ops in `F(V)` are causally related; the canonical list is sorted by `<` and has no duplicates.
+4. **Merge laws**: `⊔` is commutative, associative and idempotent on versions, `V ⊔ ∅ = V`, and `V1 ⊔ V2` is causally closed. Same for `⊓`, plus absorption `V1 ⊔ (V1 ⊓ V2) = V1`.
+5. **Merge frontier**: `F(V1 ⊔ V2) = max≺(F(V1) ∪ F(V2))` (computed from the frontiers alone equals the frontier of the union).
+6. **Comparison consistent with inclusion**: `compare(V1, V2)` returns equal/ancestor/descendant/concurrent exactly as `V1 = V2`, `V1 ⊊ V2`, `V1 ⊋ V2`, neither; the frontier test, the vector test (`VV` pointwise ≤) and the set test agree. `V1` is an ancestor of `V1 ⊔ V2` or equal to it.
+7. **Version vector determines version**: `VV(V1) = VV(V2) ⇔ V1 = V2` for causally closed sets (depends on each replica's ops forming a causal chain, 2.1).
+8. **Version-level convergence**: equal frontiers ⇒ equal `State`, `Conflicts` and `Projection`, for any two delivery orders (restates 2.6 #3).
+9. **Checkpoints are inert**: adding or removing any checkpoint leaves every `State(V)` and every version unchanged.
+
+### 3.6 Worked example (replicas A, B, C; ids written `(Counter, Replica)`)
+Ops:
+- `a1 = (1,A)` Create dir `/p`, deps `{}`.
+- A sends `a1` to B and C. Then, concurrently:
+  - A: `a2 = (2,A)` Move `p` → rename `/q`, deps `{a1}`.
+  - B: `b1 = (2,B)` Create file `/p/f`, deps `{a1}`.
+- C receives `a2` (not `b1`): `c1 = (3,C)` Create file `/q/g`, deps `{a2}`.
+
+| Replica | Op set | Frontier | VV (A,B,C) | Projection |
+|---|---|---|---|---|
+| A | {a1, a2} | [(2,A)] | (2,0,0) | `/q/` |
+| B | {a1, b1} | [(2,B)] | (1,2,0) | `/p/f` |
+| C | {a1, a2, c1} | [(3,C)] | (2,0,3) | `/q/g` |
+
+Comparisons: A's version is an **ancestor** of C's (`(2,A) ∈ V_C`). A vs B and B vs C are **concurrent**. Common ancestor of B and C: `{a1}`, frontier `[(1,A)]`.
+
+Merge B ⊔ C: op set `{a1, a2, b1, c1}` (closed: each op's deps are inside). Frontier = `max≺([(2,B)] ∪ [(3,C)])` = `[(2,B), (3,C)]` (neither is below the other). VV `(2,2,3)`. State = fold in `<` order `a1 < a2 < b1 < c1`: `/q/f` and `/q/g` (B's file follows its parent's rename, since `f`'s parent is the NodeId `(1,A)`, not the path). No conflicts. Then merging A in changes nothing (`V_A ⊆ V_B ⊔ V_C`), so all three replicas reach frontier `[(2,B), (3,C)]` and projection `/q/f`, `/q/g`.
+If B now authors `b2 = (4,B)` (e.g. edits `/q/f`), its deps are `[(2,B), (3,C)]`, and the frontier collapses to `[(4,B)]`.
+
+### 3.7 Out of scope for v0 (open questions for the sync model, section 5)
+- **[open question]** Wire format and canonical op encoding (needed for the digest in 3.1).
+- **[open question]** Sync protocol: exchanging frontiers / version vectors, computing `V_remote \ V_local` from `⊓`, and buffering of ops with missing deps.
+- **[open question]** Garbage collection and log compaction (needs causal stability: ops below every known replica's frontier); how old versions stay reconstructible (3.3) after compaction, e.g. via stored snapshots at checkpoints.
+- **[open question]** Replication and conflict rules for checkpoint labels (3.4).
+- **[open question]** Shallow/partial clones: a version whose down-closure is not fully present locally.
