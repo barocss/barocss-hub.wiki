@@ -73,7 +73,12 @@ Inputs: §1, Discussion #6 (research #2). Labels as above.
 ### 2.3 Apply semantics
 - **[decision-proposal]** State is a pure function of the op *set*: `State(Ops) = fold(apply, S0, sort(Ops by <))` where `S0 = {ROOT, TRASH}`. Implementations may apply incrementally using Kleppmann undo-do-redo: on receiving op `o` with later ops `L` already applied, undo `L` (in reverse), apply `o`, redo `L`. Result must equal the sorted fold (this is the testable spec; undo-redo is an optimization).
 - Structural ops (Create/Move/Delete) are applied by the tree rule in 2.4. `SetContent` never changes structure; `Bytes` content = value of the greatest (by `<`) SetContent on that node; `Text` content = CRDT merge of all its ops (order-independent by the CRDT's own guarantee).
-- Every rule below is deterministic given the op set, so every replica computes the same state *and* the same conflict set.
+- **[decision-proposal]** (#18, file content v0, `Bytes` only) `SetContent{node, blob}` carries a `BlobId` = SHA-256 of the whole file bytes; blobs live in a content-addressed store (v0: in memory). A new `File` has the empty blob; `Root`/`Directory` have no content.
+  - *Validity:* SetContent whose `node` does not exist at its position in `<`, is `ROOT`/`TRASH`, or is not a `File` is an `invalid-op` (2.2), a no-op, never a loser.
+  - *Concurrent edits:* the greatest Applied SetContent of `n` in `<` is the **winner** (its blob is `n`'s content). Every other Applied SetContent `e` of `n` with no causally later Applied SetContent of `n` is a loser and gets exactly one `content{node: n, winner, loser: e, winner_blob, loser_blob}` conflict (same shape as the 3+ move rule in 2.4: k concurrent edits give k-1 conflicts naming one winner). Nothing is silently dropped; the losing blob stays addressable. A SetContent causally after all heads clears them (normal editing).
+  - *Edit vs move:* independent fields; the content follows the node; no conflict (row 3).
+  - *Edit vs delete:* SetContent is not structural, so it never revives (the delete stays, consistent with D-001 where only a **move** revives). The edit is still applied to the trashed record (restoring it restores the edited content). An informational `edit-deleted{node: x, edit: E, delete: D}` is recorded iff E is Applied, D = Delete{d} is Applied and the winner for `d`, E ∥ D, `d` is `x` or an ancestor of `x` in the final state, and `x` is not live finally. If a concurrent move revives `x` (Option A), there is no `edit-deleted`. E is not a loser (2.6 #5 unaffected). An edit causally after the delete is not a conflict.
+  - (Code: `tree::{BlobId, BlobStore, Payload::SetContent, Conflict::{Content, EditDeleted}}`, `evaluate`; `projection::Projection.blobs`; tests `crates/hub-core/tests/content.rs`.)
 
 ### 2.4 Concurrent move rule (cycles, same-node races)
 - **[decision-proposal]** Kleppmann rule: when applying a Move of `n` under `p` in `<` order, if `n == p` or `n` is an ancestor of `p` in the current state, the move is **skipped** (state unchanged). Since ops are applied in the total order, the move that is later in `<` and would close the cycle is the one skipped.
@@ -117,6 +122,12 @@ Scenario: A deletes directory `d` (Move to TRASH); concurrently B moves `d` (or 
 | 9 | delete `a` | (later, causally after seeing it) move `a` to `/` | `/a/x` live: explicit restore | none |
 | 10 | move `x` to `/b/x`; B: move `x` to `/x`; C: move `x` to `/b/z` (all three concurrent) | (see A) | `/b/z` (C greatest wins) | same-node-move: winner C, loser A; winner C, loser B (2 conflicts, one per loser) |
 | 11 | delete `b` | (causally after seeing it) move `x` into trashed `b` | `b`, `x` in TRASH subtree, not live; `/a/` live | none (move into trashed dir is allowed, 2.2) |
+| 12 | set-content `x` = "A" | set-content `x` = "B" | `/a/x` with "B" (greater op wins) | content: winner B, loser A (both blobs) |
+| 13 | set-content `x`; B, C also set-content `x` (all concurrent) | (see A) | C's content | content: winner C, loser A; winner C, loser B |
+| 14 | set-content `x` (or delete `x`) | delete `x` (or set-content `x`) | `x` in TRASH with the edited content (either order) | edit-deleted: node `x`, edit, delete (informational) |
+| 15 | delete `x` | set-content `x`; C: move `x` to `/b/x` | `/b/x` live with B's content (move revives, D-001) | same-node-move: winner C, loser A; no edit-deleted |
+| 16 | set-content `x` | move `x` to `/b/y` | `/b/y` with A's content (either order) | none |
+Rows 12-16 (#18) cover file content: concurrent edits (12, 13), edit vs delete (14, including delete of an ancestor), edit vs revive (15), edit vs move (16, 3).
 Row 8 shows cycle skips in 2.4 only arise from concurrency. Rows 5, 6, 9 cover move-vs-delete; row 1 covers cycles; rows 1, 2, 6, 10 show losing moves recorded as conflicts; row 10 covers 3+ concurrent moves; rows 7, 11 cover moves into a trashed directory.
 
 ## 3 Version model
