@@ -5,10 +5,10 @@ Labels: **[decision-proposal]** = proposed, refinable with evidence; **[open que
 ## 1 Repository model
 
 ### 1.1 NodeId
-- **[decision-proposal]** `NodeId = (ReplicaId, Counter)`. `ReplicaId` is a 128-bit random id generated once per replica (device/process lineage); `Counter` is a u64 that the replica increments monotonically for every id it mints (Lamport-style, never reused, persisted before use).
+- **[decision-proposal]** `NodeId = (Counter, ReplicaId)` (same tuple order as OpId, 2.1; changed by #7). `ReplicaId` is a 128-bit random id generated once per replica (device/process lineage); `Counter` is a u64 that the replica increments monotonically for every id it mints (Lamport-style, never reused, persisted before use).
 - **[decision-proposal]** Uniqueness without coordination: two replicas never share a ReplicaId (collision probability ~2^-64 at 2^32 replicas, accepted); within a replica the counter is strictly increasing. Hence ids are globally unique without a server.
 - **[decision-proposal]** NodeIds are totally ordered by `(Counter, ReplicaId)` lexicographically; this order is used only for deterministic tie-breaking, never as meaning.
-- **[decision-proposal]** The root has a reserved well-known id `ROOT = (ReplicaId::ZERO, 0)`, identical on all replicas. `TRASH = (ReplicaId::ZERO, 1)` is reserved likewise (see 1.4).
+- **[decision-proposal]** The root has a reserved well-known id `ROOT = (0, ReplicaId::ZERO)`, identical on all replicas. `TRASH = (1, ReplicaId::ZERO)` is reserved likewise (see 1.4). Tuples are written `(Counter, ReplicaId)` everywhere (#7). `ReplicaId::ZERO` is reserved and never generated, so reserved ids cannot collide with minted ones.
 - **[decision-proposal]** (settled in 2.1) Counter is shared with operation ids: one Lamport clock per replica mints both OpIds and NodeIds; a create's NodeId equals its OpId.
 
 ### 1.2 Node and kinds
@@ -28,7 +28,7 @@ Invariants hold on every **converged state** (after applying any set of operatio
 1. **Single root**: exactly one node has kind `Root`, its id is `ROOT`, and it has no parent. `TRASH` is the only other parentless node (kind `Directory`, never live, never projected).
 2. **Parent exists**: every non-root live node has exactly one parent, and that parent is a live `Root` or `Directory` node (never a `File`).
 3. **Acyclic / reachability**: following `parent` from any node other than `ROOT`/`TRASH` reaches `ROOT` or `TRASH`; from any live node it reaches `ROOT` in a finite number of steps (at most the number of nodes); no node is its own ancestor.
-4. **Identity stability**: for every node `n` present in states S and S' where S' = apply(S, op) and op is a move/delete/set-content, `kind_S'(n) == kind_S(n)`, and the node set of S' equals that of S (no op other than create adds a node; no op removes one). The node set of any state equals `{ROOT, TRASH} ∪ {op.id | op ∈ Ops, op is create}`. Test: random op sequences, check after each step.
+4. **Identity stability**: for every node `n` present in states S and S' where S' = apply(S, op) and op is a move/delete/set-content, `kind_S'(n) == kind_S(n)`, and the node set of S' equals that of S (only a **valid** create adds a node; no op removes one). The node set of any state equals `{ROOT, TRASH} ∪ {op.id | op ∈ Ops, op is a valid Create}`; a Create rejected as invalid (2.2) is a no-op and adds no node (#7). Test: random op sequences, check after each step.
 5. **Convergence**: for two replicas, `Ops(A) == Ops(B)` (as sets) ⇒ `State(A) == State(B)`, independent of delivery order.
 6. **Name validity**: every live non-root node's name is a valid name as in 1.2.
 - **[decision-proposal]** `(parent, name)` uniqueness is **not** a state invariant. Concurrent creates/renames may legitimately produce two live siblings with the same name; forbidding it would require coordination or silently dropping intent. Uniqueness is a **projection-time** concern (1.5) plus a reported structural conflict.
@@ -61,9 +61,11 @@ Inputs: §1, Discussion #6 (research #2). Labels as above.
 |---|---|---|
 | `Create` | `kind ∈ {Directory, File(Bytes|Text)}`, `parent`, `name` | new node with `NodeId = op.id` |
 | `Move` | `node`, `new_parent`, `new_name` | covers rename (same parent), reparent, and restore from TRASH |
-| `Delete` | `node` | exactly `Move{node, TRASH, current name}`; kept as a distinct payload so intent is visible in history and so 2.5 option B can distinguish it |
+| `Delete` | `node` | exactly `Move{node, TRASH, current name}`; kept as a distinct payload so intent is visible in history (apply treats it as a Move; 2.5) |
 | `SetContent` | `node`, `content_op` | `Bytes`: whole-value replace; `Text`: an op of the chosen sequence CRDT (granularity **[open question]**, see 1.2) |
 - **[decision-proposal]** Moves/creates of `ROOT` or `TRASH`, moves with `new_parent` a `File`, invalid names, and ops referencing unknown nodes are rejected at authoring time. If one still arrives (buggy/malicious peer), it is a **no-op recorded as an invalid-op conflict**, deterministically on every replica.
+- **[decision-proposal]** (#7, one label per case) `invalid-op` covers only *statically* invalid ops: checkable from the op and node kinds alone (reserved ids, File parent, bad name, unknown node). A move that would form a cycle is **never** labelled invalid-op, even if a buggy peer logged it against its own authoring check: whether it forms a cycle depends on the state at its position in `<`, so it goes through the 2.4 ancestor check and, if skipped, is recorded with label `cycle`.
+- **[decision-proposal]** (#7) Plain `Move{node, TRASH, name}` is **allowed** and means exactly the same as `Delete{node}` (with the given name kept on the record); implementations may normalize it to Delete. `Move{node, d, name}` where `d` is a trashed directory is **allowed**: the node's parent becomes `d`, so the node (and its subtree) is not live, exactly as if it had been in `d` when `d` was deleted. It is not a conflict by itself. User-facing tools do not offer it (trashed nodes are not projected), but it arises through the API and concurrently (row 7, row 11). Only `ROOT` and `TRASH` themselves may not be moved.
 
 ### 2.3 Apply semantics
 - **[decision-proposal]** State is a pure function of the op *set*: `State(Ops) = fold(apply, S0, sort(Ops by <))` where `S0 = {ROOT, TRASH}`. Implementations may apply incrementally using Kleppmann undo-do-redo: on receiving op `o` with later ops `L` already applied, undo `L` (in reverse), apply `o`, redo `L`. Result must equal the sorted fold (this is the testable spec; undo-redo is an optimization).
@@ -72,38 +74,40 @@ Inputs: §1, Discussion #6 (research #2). Labels as above.
 
 ### 2.4 Concurrent move rule (cycles, same-node races)
 - **[decision-proposal]** Kleppmann rule: when applying a Move of `n` under `p` in `<` order, if `n == p` or `n` is an ancestor of `p` in the current state, the move is **skipped** (state unchanged). Since ops are applied in the total order, the move that is later in `<` and would close the cycle is the one skipped.
-- **[decision-proposal]** Two concurrent moves of the same node: both are applied in `<` order, so the later one determines the final parent/name (LWW by op order).
-- **[decision-proposal]** *Record losing move as conflict* (extension over Kleppmann 2021, which drops silently): a skipped cycle-forming move, and a move overwritten by a **concurrent** (not causally later) move of the same node, each produce a `StructuralConflict{kind, winner: OpId, loser: OpId, node}` in the derived conflict set. The losing op stays in the log; the user can re-issue it. Conflicts are derived state (a function of the op set), so all replicas report the same ones. A move overwritten by a causally later move is normal editing, not a conflict.
+- **[decision-proposal]** Concurrent moves of the same node (two or more): all are applied in `<` order, so the greatest non-skipped one determines the final parent/name (LWW by op order). This is the **winner**.
+- **[decision-proposal]** *Record losing move as conflict* (extension over Kleppmann 2021, which drops silently): a skipped cycle-forming move, and a move overwritten by a **concurrent** (not causally later) move of the same node, each produce a `StructuralConflict{kind, winner: OpId, loser: OpId, node}` in the derived conflict set.
+- **[decision-proposal]** (#7, 3+ moves) For a node `n`, let `W` be the winner (the greatest non-skipped Move/Delete of `n` in `<`). Every other non-skipped Move/Delete `m` of `n` that has **no causally later** Move/Delete of `n` (no `m'` of `n` with `m ∈ deps*(m')`) is a loser and gets exactly one conflict `{kind: same-node-move, winner: W, loser: m, node: n}`. So k mutually concurrent moves yield k-1 conflicts, all naming the same winner (not a chain A→B→C). A skipped cycle-forming move gets only its `cycle` conflict (winner = the applied move that made `n` an ancestor of the target) and is not also a same-node loser. Hence "exactly one conflict per loser" (2.6 #5) holds for any number of concurrent moves. The losing op stays in the log; the user can re-issue it. Conflicts are derived state (a function of the op set), so all replicas report the same ones. A move overwritten by a causally later move is normal editing, not a conflict.
 - Name collisions produced by concurrent create/rename are not resolved here; see 1.5.
 
-### 2.5 Move vs delete (product decision, unresolved)
-Scenario: A deletes directory `d` (Move to TRASH); concurrently B moves `d` (or a descendant `x` of `d`) elsewhere. Both options are deterministic and convergent; Planner escalates to Mentor. **Neither is chosen here.**
-- **[decision-proposal] Option A — move revives (plain LWW, Kleppmann).** Delete is treated exactly as a Move. The later op in `<` wins: if B's move is later, `d` is live at B's target; if A's delete is later, `d` is in TRASH. Moving a descendant `x` out of a concurrently deleted `d` always keeps `x` live (its own parent is not trash). The loser is recorded as a conflict (2.4).
-  - Pros: single rule, formally proven, no special cases, implementable on Loro/Kleppmann engines as-is; no work is lost when someone was reorganizing a directory another deleted.
-  - Cons: outcome depends on Lamport order, which users do not see (a delete may "not stick" merely because of clock values); a deleted node can reappear, surprising the deleter.
-- **[decision-proposal] Option B — delete wins.** A `Move` of `n` whose op is concurrent with a `Delete` of `n` (or of an ancestor of `n` in the state at that point) is skipped if it would bring `n` out of the trashed subtree, regardless of `<` order; only a move causally after the delete (explicit restore) revives. Loser recorded as a conflict.
-  - Pros: deletion intent is predictable and independent of clocks; matches reported Loro behaviour (unverified, #6) and "remove" expectations from Git-like tools.
-  - Cons: B's reorganization work is silently undone from B's perspective (mitigated only by the conflict record); needs a concurrency check (is the move in deps* of the delete?) on top of the Kleppmann rule, so the convergence proof no longer applies directly and must be re-established by property tests; the descendant case (`x` moved out of deleted `d`) needs an extra ancestor-at-delete-time rule.
-- Either way: the node is never erased, so the losing intent is recoverable from the log.
+### 2.5 Move vs delete (decided: Option A)
+Scenario: A deletes directory `d` (Move to TRASH); concurrently B moves `d` (or a descendant `x` of `d`) elsewhere.
+- **[decided]** (user decision 2026-09-26, recorded on #4; applied by #7) **Option A — move revives, conflict recorded.** Delete is treated exactly as a Move (1.4, 2.2). The greatest op in `<` wins (2.4): if B's move is later, `d` is live at B's target; if A's delete is later, `d` is in TRASH. The overwritten op is recorded as a `same-node-move` conflict (2.4), so the deleter sees that the delete did not stick. Moving a descendant `x` out of a concurrently deleted `d` keeps `x` live (its own parent is not trash) and A's delete of `d` still takes effect; so the delete's intent stays visible, a `revived{node: x, delete: A, move: B}` conflict is recorded. It is informational: A is not a loser, so 2.6 #5 is unaffected.
+  - Why: single rule, formally proven (Kleppmann et al. 2021), no special cases, implementable on Loro/Kleppmann engines as-is; no reorganization work is lost.
+  - Accepted cost: the outcome depends on Lamport order, which users do not see, and a deleted node can reappear. The recorded conflict mitigates the surprise.
+- **Rejected: Option B — delete wins.** A Move concurrent with a Delete of `n` (or of an ancestor) would be skipped if it brought `n` out of the trashed subtree; only a causally later move (explicit restore) revives.
+  - Rejected because: B's reorganization is undone from B's perspective; it needs a concurrency check (`deps*`) on top of the Kleppmann rule, so the convergence proof no longer applies directly; the descendant case needs an extra ancestor-at-delete-time rule. Its advantage (clock-independent, predictable deletes, reportedly Loro's behaviour, unverified #6) did not outweigh this.
+- The node is never erased, so the losing intent is recoverable from the log. `Delete` stays a distinct payload for history and UI intent only; apply treats it as a Move.
 
 ### 2.6 Invariants on operations (testable)
 1. **Unique ids** (moved from §1.3): no two ops share an OpId; hence no two Creates produce the same NodeId. Property: over random multi-replica histories, OpIds are pairwise distinct.
 2. **Lamport consistency**: for every op `b` and `a ∈ deps(b)`: `a < b`.
 3. **Permutation convergence**: for any op set `Ops` and any two causally-consistent delivery orders π1, π2 (with or without incremental undo-redo), `State(π1) == State(π2)` and `Conflicts(π1) == Conflicts(π2)`. Hence `Ops(A) == Ops(B) ⇒ State(A) == State(B)`.
 4. **Tree invariants preserved**: after applying every prefix of the sorted op list, §1.3 invariants 1–6 hold.
-5. **No silent drop**: every structural op either takes effect in the final state, is overwritten by a causally later op, or appears as `loser` in exactly one recorded conflict.
+5. **No silent drop**: every structural op either takes effect in the final state, is overwritten by a causally later op, or appears as `loser` in exactly one recorded conflict. Holds for any number of concurrent moves of one node (winner/loser rule in 2.4). Informational `revived` conflicts (2.5) have no loser and do not count.
 6. **Idempotence**: applying an already-present op is a no-op.
 
-### 2.7 Worked scenarios (replicas A, B; initial tree `/a/`, `/b/`, `/a/x` unless stated; ops concurrent; assume A's op < B's op in `<`)
+### 2.7 Worked scenarios (replicas A, B, C; initial tree `/a/`, `/b/`, `/a/x` unless stated; ops concurrent; assume A's op < B's op < C's op in `<`)
 | # | A | B | Converged state | Conflict recorded |
 |---|---|---|---|---|
 | 1 | move `a` under `b` | move `b` under `a` | `/b/a/x`; B's move skipped (would form cycle) | cycle: winner A, loser B |
 | 2 | move `x` to `/b/x` | move `x` to `/x` | `/x` (B later wins) | same-node move: winner B, loser A |
 | 3 | rename `x`→`y` | set-content `x` | `/a/y` with B's content | none (independent fields) |
 | 4 | create `/a/n` | create `/a/n` | two nodes; projected `/a/n` (smaller id, A's) and `/a/n~<B-short-id>` | name collision (1.5) |
-| 5 | delete `a` | move `x` to `/b/x` | Option A: `/b/x` live, `a` in TRASH. Option B: `x` stays trashed inside `a`; B's move skipped | A: none. B: delete-vs-move, winner A, loser B |
-| 6 | delete `a` | move `a` under `b` | Option A: `/b/a/x` live (B later). Option B: `a` in TRASH | loser A (opt. A) / loser B (opt. B) |
+| 5 | delete `a` | move `x` to `/b/x` | `/b/x` live, `a` in TRASH (Option A) | revived: node `x`, delete A, move B (informational, no loser) |
+| 6 | delete `a` | move `a` under `b` | `/b/a/x` live (B later; Option A) | same-node-move: winner B, loser A |
 | 7 | move `a` under `b` | delete `b` | `a`,`x` trashed with `b` (not live); no conflict under either option since nothing moves out of trash | none |
 | 8 | move `a` under `b`, then (causally after) try to move `b` under `a` | — | second move rejected at authoring as a cycle (2.2); never enters the log; `/b/a/x` | none |
-| 9 | delete `a` | (later, causally after seeing it) move `a` to `/` | `/a/x` live: explicit restore under both options | none |
-Row 8 shows cycle skips in 2.4 only arise from concurrency. Rows 5, 6, 9 cover move-vs-delete; row 1 covers cycles; rows 1, 2, 5, 6 show losing moves recorded as conflicts.
+| 9 | delete `a` | (later, causally after seeing it) move `a` to `/` | `/a/x` live: explicit restore | none |
+| 10 | move `x` to `/b/x`; B: move `x` to `/x`; C: move `x` to `/b/z` (all three concurrent) | (see A) | `/b/z` (C greatest wins) | same-node-move: winner C, loser A; winner C, loser B (2 conflicts, one per loser) |
+| 11 | delete `b` | (causally after seeing it) move `x` into trashed `b` | `b`, `x` in TRASH subtree, not live; `/a/` live | none (move into trashed dir is allowed, 2.2) |
+Row 8 shows cycle skips in 2.4 only arise from concurrency. Rows 5, 6, 9 cover move-vs-delete; row 1 covers cycles; rows 1, 2, 6, 10 show losing moves recorded as conflicts; row 10 covers 3+ concurrent moves; rows 7, 11 cover moves into a trashed directory.
