@@ -156,7 +156,11 @@ Inputs: §1, §2, Architecture, Discussion #6, Issue #11. Labels as above. Notat
 - **[decision-proposal]** *As implemented (#13, `crates/hub-core/src/checkpoint.rs`).* `Checkpoint { message, frontier, author: ReplicaId, note: Option }`; `frontier` is always stored canonical (`F(V)`, sorted by `<`), built from a version or from any resolvable id set (absorbed by down-closure; an unresolvable id is `Missing`, i.e. pending). The local list is insertion-ordered and allows duplicate messages and several labels per version. Property-tested: adding checkpoints leaves the op set, `State`, `Conflicts` and `Projection` unchanged, and `downclose(frontier)` returns the labelled version.
 - **[decision-proposal]** *Version id encoding v0 (#13).* `id(V) = SHA-256("barocss-hub/version/v0\n" ‖ u64_be(|F|) ‖ for f in F(V) in < order: u64_be(f.counter) ‖ u128_be(f.replica))`. Defined for any frontier size, including genesis (`|F| = 0`). Shown as lowercase hex; the default short id is the first 8 digits. Replica- and delivery-order-independent because `F(V)` is.
 - **[decision-proposal]** *Short-id resolution (#13).* A prefix resolves against a **version index**, not all versions (the version set of a store is exponential): genesis, the principal version `downclose({o})` of every op, plus explicitly added versions (checkpoints, heads, merge results). Prefix: 4 to 64 hex digits, case-insensitive; otherwise invalid. Result: unique match, not found, or ambiguous with the sorted list of matching full ids. Display lengthens the short id past 8 digits until it is unique in the index (git-style). An unindexed version must be named by its full id or a checkpoint.
-- **[open question]** How checkpoint labels themselves replicate (a separate grow-only set, a LWW map from name to frontier, or ops in the log) and what happens when two replicas assign the same name to different frontiers. Belongs with the sync model; proposed in §4.6 (grow-only set), with escalations in §4.9.
+- **[decided]** ([D-006](Decisions#d-006-checkpoint-visibility-private-by-default)) **Checkpoints are private by default.** A new checkpoint is visible only on the replica that created it until the user explicitly publishes it.
+- **[decided]** ([D-007](Decisions#d-007-checkpoint-immutability-movable-refs-are-separate)) **Checkpoints are immutable**: never removed, renamed or re-targeted. Anything movable is a ref (§3.8), a separate concept.
+- **[decision-proposal]** *Publish state (#15).* Each checkpoint has a local visibility `private | published`. `publish(c)` moves it `private → published`; there is no inverse. Publishing does not change the record `{message, frontier, author, note}` (immutable, [D-007](Decisions#d-007-checkpoint-immutability-movable-refs-are-separate)); it only adds the record to the replicated published set (§4.6). Rationale for monotonic: once a record has been sent, a peer may have relayed it, so "unpublish" could not be enforced without tombstones, and D-007 already rules out removal. Publishing an already-published checkpoint is a no-op (idempotent). A checkpoint received from a peer is published by definition. Only a checkpoint whose frontier is resolvable locally (not pending) can be published.
+- Code gap (not a contradiction): `Checkpoint` at develop (`crates/hub-core/src/checkpoint.rs`, field `message`) has no visibility field; the visibility is local state beside the record and is future work.
+- **[resolved]** How checkpoint labels replicate: only published checkpoints, as a grow-only set (§4.6); same message on different frontiers is allowed. Movable names are refs (§3.8).
 - **[resolved]** Multi-op short-id encoding (a frontier can hold several OpIds): resolved by the version id encoding v0 above (#13).
 
 ### 3.5 Testable properties
@@ -168,7 +172,7 @@ Inputs: §1, §2, Architecture, Discussion #6, Issue #11. Labels as above. Notat
 6. **Comparison consistent with inclusion**: `compare(V1, V2)` returns equal/ancestor/descendant/concurrent exactly as `V1 = V2`, `V1 ⊊ V2`, `V1 ⊋ V2`, neither; the frontier test, the vector test (`VV` pointwise ≤) and the set test agree. `V1` is an ancestor of `V1 ⊔ V2` or equal to it.
 7. **Version vector determines version**: `VV(V1) = VV(V2) ⇔ V1 = V2` for causally closed sets (depends on each replica's ops forming a causal chain, 2.6 #7).
 8. **Version-level convergence**: equal frontiers ⇒ equal `State`, `Conflicts` and `Projection`, for any two delivery orders (restates 2.6 #3).
-9. **Checkpoints are inert**: adding or removing any checkpoint leaves every `State(V)` and every version unchanged.
+9. **Checkpoints are inert**: adding any checkpoint, publishing it, or moving any ref (§3.8) leaves every `State(V)` and every version unchanged.
 
 ### 3.6 Worked example (replicas A, B, C; ids written `(Counter, Replica)`)
 Ops:
@@ -193,8 +197,17 @@ If B now authors `b2 = (4,B)` (e.g. edits `/q/f`), its deps are `[(2,B), (3,C)]`
 - **[open question]** Wire format and canonical op encoding (needed for the digest in 3.1).
 - **[addressed in §4.2–4.4]** Sync protocol: exchanging frontiers / version vectors, computing `V_remote \ V_local` from `⊓`, and buffering of ops with missing deps.
 - **[open question]** Garbage collection and log compaction (needs causal stability: ops below every known replica's frontier); how old versions stay reconstructible (3.3) after compaction, e.g. via stored snapshots at checkpoints.
-- **[addressed in §4.6, escalations E-1/E-2 in §4.9]** Replication and conflict rules for checkpoint labels (3.4).
+- **[addressed in §4.6, §3.8, §4.11; E-1/E-2 decided, D-006/D-007]** Replication and conflict rules for checkpoint labels (3.4) and refs.
 - **[open question]** Shallow/partial clones: a version whose down-closure is not fully present locally.
+
+### 3.8 Refs (movable named pointers; [D-007](Decisions#d-007-checkpoint-immutability-movable-refs-are-separate)) (#15)
+- **[decided]** ([D-007](Decisions#d-007-checkpoint-immutability-movable-refs-are-separate)) Refs are a separate concept from checkpoints. Checkpoints stay immutable; a ref is the thing that moves (like a git branch).
+- **[decision-proposal]** **Identity**: a ref is identified by `(scope, name)`. `scope ∈ {local, published}`. A local ref exists only on one replica and never replicates; a published ref replicates to peers (§4.11). `name` is a non-empty UTF-8 string; no two refs of the same scope share a name on a replica. The local and published namespaces are separate (collision handling is escalated, E-8).
+- **[decision-proposal]** **Target**: a version, stored as a canonical frontier `F(V)` (3.1). Pointing a ref "at a checkpoint" means copying that checkpoint's frontier; the ref does not hold the checkpoint record, so it stays valid whatever happens to checkpoints. Reasons: a frontier is already the version name (3.1), ids need no extra indirection, and D-005 short ids work unchanged. A target must be causally closed after down-closure; a received ref whose target is unresolvable is **pending** (like checkpoints, 3.4) and is shown at its last resolvable value or not at all.
+- **[decision-proposal]** **Moves**: a ref changes only through a **move record** `Move { scope, name, target: [OpId], stamp: (Lamport, ReplicaId), supersedes: [stamp] }`. `stamp.Lamport = 1 + max(counter of every op in the local store, Lamport of every move record known locally)` and `ReplicaId` = the author, so stamps are unique and a move is ordered after every move and op its author has seen. `supersedes` = the stamps of the current **heads** of that ref known to the author (see §4.11). Creating a ref is its first move (`supersedes = []`). A ref's move records form a grow-only set; the ref's value is a pure function of that set (§4.11). A move never creates an op, never changes any version, `State`, `Conflicts` or `Projection` (3.5 #9), and never changes a checkpoint.
+- **[decision-proposal]** A move may point anywhere: forward (descendant), backward (ancestor) or to a concurrent version. "Fast-forward only" is not enforced in v0 (a product choice, E-7).
+- **[decision-proposal]** **Default scope**: a newly created ref is **local**, consistent with [D-006](Decisions#d-006-checkpoint-visibility-private-by-default); `publish(ref)` is monotonic like checkpoint publish: it copies all local move records of that name into the published move set, from then on moves of the published ref replicate. This follows D-006 by analogy; whether it should be the default is also escalated (E-5), since D-006 decides checkpoints only.
+- **[open question]** Ref deletion: not defined in v0 (E-4). Without it, a published ref exists forever (its move set is grow-only).
 
 ## 4 Sync model
 Inputs: §1–§3, [D-004](Decisions#d-004-user-facing-commits-a-commit-is-a-named-checkpoint), [D-005](Decisions#d-005-version-ids-frontier-based-short-ids), Issue #14, code on develop `ca593fb` (`tree::Replica`, `version.rs`, `checkpoint.rs`). Labels as above. Notation: `V_A` = the applied (causally closed) op set of replica A; `F_A = F(V_A)`; `K ⊆ V` means "known"; pending (buffered) ops are **not** part of `V_A`.
@@ -209,8 +222,9 @@ Inputs: §1–§3, [D-004](Decisions#d-004-user-facing-commits-a-commit-is-a-nam
   - `Have { frontier: [OpId], vv_hint: Option<VersionVector> }` — the requester's `F_A` (authoritative) and optionally `VV(V_A)` (hint only).
   - `Ops { ops: [Op], sender_frontier: [OpId], done: bool }` — a batch of ops sorted by `<`; may be split over several messages; `sender_frontier` = `F_B` at the start of the answer.
   - `Need { ids: [OpId] }` — ids the requester lacks (e.g. deps of buffered ops, or entries of `sender_frontier` still missing after a batch).
-  - `Checkpoints { records: [Checkpoint] }` — see 4.6.
-- Pull from B: A → `Have`; B → `Ops…(done)`; A applies; if some id of `sender_frontier` is not in `V_A` (possible only if B's log grew or the answer was truncated), A sends `Need` or a fresh `Have` (4.4). Then `Checkpoints` in either direction.
+  - `Checkpoints { records: [Checkpoint] }` — published checkpoints only, see 4.6.
+  - `RefMoves { moves: [Move] }` — move records of published refs, see 4.11.
+- Pull from B: A → `Have`; B → `Ops…(done)`; A applies; if some id of `sender_frontier` is not in `V_A` (possible only if B's log grew or the answer was truncated), A sends `Need` or a fresh `Have` (4.4). Then `Checkpoints` and `RefMoves` in either direction.
 
 ### 4.3 Delta computation (frontier authoritative, VV a hint)
 - **[decision-proposal]** B computes the **known-to-A set** `K = downclose(F_A ∩ V_B)` — only frontier ids B can resolve. Because `V_A` is causally closed, `K ⊆ V_A`. B sends `Δ = V_B \ K` in `<` order. Then `V_A ∪ Δ ⊇ V_B`, so one answer always suffices for completeness.
@@ -236,17 +250,23 @@ Inputs: §1–§3, [D-004](Decisions#d-004-user-facing-commits-a-commit-is-a-nam
 | Own-chain violation (2.6 #7) | — | **accept** | 2.6 #7 decision: VV is only a hint |
 | Semantically invalid op (2.2: reserved ids, unknown node, bad name, File parent, …) | at evaluation | **accept into the log**, no-op + `invalid-op` conflict | must be deterministic on every replica; rejecting would make replicas diverge depending on which ones saw it |
 | Cycle move | at evaluation | accept; `cycle` conflict (2.4) | depends on position in `<` |
-- **[decision-proposal]** Rejection is allowed only for checks that depend on the op and its deps alone (context-free), so all honest replicas reject the same ops. Descendants of a rejected op stay permanently pending (their deps can never be satisfied) and are never applied. **[open question]** How to surface/quarantine such ops to the user.
+- **[decision-proposal]** Rejection is allowed only for checks that depend on the op and its deps alone (context-free), so all honest replicas reject the same ops. Descendants of a rejected op stay permanently pending (their deps can never be satisfied) and are never applied.
+- **[decided]** ([D-008](Decisions#d-008-rejected-ops-are-surfaced-naming-the-peer)) Rejected ops and their stuck descendants produce a **visible warning naming the peer**.
+- **[decision-proposal]** *Warning contents (#15).* One warning per (peer, rejected op): `RejectWarning { peer: peer identity the op was received from (transport-level; ReplicaId of the op author shown too if decodable), rejected: OpId (absent for a malformed message with no decodable id), reason: malformed | lamport-violation | equivocation, detail: short text (e.g. the dep `d` with `d ≮ o`, or both payload digests), stuck: [OpId] = pending ops with the rejected op in their deps* (grows as more such ops arrive), first_seen: local time }`. Reason `equivocation` uses the keep-first local measure above; the warning names the peer that sent the second payload.
+- **[decision-proposal]** The warning is **local**: it is not an op, not a checkpoint or ref, not part of any version, and not replicated. Each replica derives its own warnings from what it received (another replica may never see the bad op). It does not block sync with that peer (option c of E-3 was not chosen); other ops from that peer keep applying. Stuck descendants are kept out of `V_A` and are not advertised (4.4). Dismissing a warning is a local UI action and does not re-admit the op.
+- **[open question]** Retention of stuck ops and warnings (bounded with the buffer, 4.4).
 - **[open question]** Equivocation (the same OpId sent with different payloads) cannot be resolved convergently in v0. Keep-first is order-dependent: replicas that received different payloads first end with the same frontier and version id but different State, which breaks the context-free rule above. Keep-first is therefore only a local measure, not a convergence guarantee. The offending peer is flagged and surfaced as a visible warning naming the peer ([D-008](Decisions#d-008-rejected-ops-are-surfaced-naming-the-peer)). Detection requires a content digest per op/version (3.1, 4.10); without one, a replica that never sees both payloads cannot detect equivocation at all. A convergent resolution is future work.
 - Note (code gap, not a contradiction): `Replica::receive` at `ca593fb` dedups by id without comparing payloads and does not check Lamport consistency; implementing the two rejects above is future work.
 - **[open question]** Authentication and authorization (who may send which ops, signed ops, per-path permissions) are out of scope for v0.
 
 ### 4.6 Checkpoint replication
-- **[decision-proposal]** Checkpoints (3.4) replicate **separately from the op log**, as a **grow-only set** of immutable records, exchanged after ops in the same session (`Checkpoints` message). The set union is commutative, associative and idempotent, so it converges like ops do, and it never touches any version (3.5 #9). A record's identity is the whole record `{message, frontier, author, note}` (a content hash once a wire format exists); duplicates collapse.
+- **[decided]** ([D-006](Decisions#d-006-checkpoint-visibility-private-by-default)) Only **published** checkpoints (3.4) replicate; a private checkpoint is never sent, listed in `Checkpoints`, or relayed.
+- **[decision-proposal]** Published checkpoints replicate **separately from the op log**, as a **grow-only set** of immutable records, exchanged after ops in the same session (`Checkpoints` message). The set union is commutative, associative and idempotent, so it converges like ops do, and it never touches any version (3.5 #9). A record's identity is the whole record `{message, frontier, author, note}` (a content hash once a wire format exists); duplicates collapse.
 - **[decision-proposal]** Messages are **not unique keys**: two checkpoints with the same message on different frontiers both survive (this matches the local list at `ca593fb`, which allows duplicate messages and several labels per version). No last-writer-wins on names in v0; LWW would need a clock for labels and silently drops one user's label, conflicting with "never silently drop concurrent intent" (Architecture).
 - **[decision-proposal]** A sender sends only checkpoints whose frontier is in its own `V` (so after the op half, the receiver can resolve them); a received checkpoint whose frontier is not resolvable is kept **pending** (3.4) until sync delivers the ops, and is not shown as a valid version label.
-- Alternatives considered: (a) checkpoints as ops in the log — gives causal order and history for labels but makes metadata part of versions, contradicting "adding a checkpoint never changes any version" (3.4, D-004); (b) LWW map name → frontier — git-branch-like movable refs, but loses concurrent labels.
-- **[escalation]** see E-1, E-2 in 4.9.
+- **[decision-proposal]** A replica that receives a record it also holds as private marks its own copy published (identical record = same identity). The published set on a replica is `own published ∪ received`; publishing is monotonic, so the set only grows.
+- Alternatives considered: (a) checkpoints as ops in the log — gives causal order and history for labels but makes metadata part of versions, contradicting "adding a checkpoint never changes any version" (3.4, D-004); (b) LWW map name → frontier — now covered by refs (3.8, 4.11), not checkpoints ([D-007](Decisions#d-007-checkpoint-immutability-movable-refs-are-separate)).
+- E-1, E-2 are decided ([D-006](Decisions#d-006-checkpoint-visibility-private-by-default), [D-007](Decisions#d-007-checkpoint-immutability-movable-refs-are-separate)); see 4.9.
 
 ### 4.7 Testable properties
 Properties 1-10 assume no equivocation (4.5); with equivocating peers, v0 guarantees only same op-id set and frontier, not same State.
@@ -259,7 +279,15 @@ Properties 1-10 assume no equivocation (4.5); with equivocating peers, v0 guaran
 7. **Stale/wrong VV hint never loses ops**: for any `vv_hint` (random, stale, too high, or taken from a store violating 2.6 #7), the resulting `V_A` equals property 1's result. (Generator: histories with deliberate own-chain violations, as in test `own_chain_violation_is_detected`.)
 8. **Duplicates and reordering**: delivering `Δ` duplicated and shuffled through the buffer yields the same `V_A` and `pending_len() = 0` at the end.
 9. **Semantically invalid ops replicate**: an op that is `invalid-op` (2.2) arrives on every replica and produces the same `invalid-op` conflict everywhere.
-10. **Checkpoint convergence**: after checkpoint exchange, both replicas hold the same checkpoint set (union); pending status depends only on the local op set; checkpoint exchange changes no version.
+10. **Checkpoint convergence**: after checkpoint exchange, both replicas hold the same *published* checkpoint set (union); pending status depends only on the local op set; checkpoint exchange changes no version.
+11. **Private never leaks**: for any history and any sync schedule (including relays through third replicas), a checkpoint or ref that its author never published never appears on any other replica.
+12. **Publish is idempotent and monotonic**: `publish(c); publish(c)` = `publish(c)`; no operation returns a published checkpoint or ref to private, and a replica's published set never shrinks.
+13. **Ref convergence**: for random concurrent moves of one published ref on n replicas and any sync order, after all move sets are exchanged every replica computes the same value (target) and the same head set / `ref-move` conflict.
+14. **Refs are inert**: creating, moving or publishing a ref leaves the op set, every version, `State`, `Conflicts` and `Projection` unchanged (extends 3.5 #9).
+15. **Ref targets are versions**: every non-pending ref value down-closes to a causally closed op set present locally; a pending ref never shows an unresolvable target.
+16. **No silent drop of ref moves**: every move record is in the move set on every replica after exchange; a move that loses the LWW pick is either superseded by a later move whose author saw it, or appears in the ref's `ref-move` conflict heads.
+17. **Stamp order extends causality**: if move `m2`'s author knew move `m1` (or `m1 ∈ supersedes(m2)`), then `stamp(m1) < stamp(m2)`.
+18. **Warnings are local**: a `RejectWarning` never appears in any message; syncing with a replica that has warnings changes neither side's warnings.
 
 ### 4.8 Worked example (continues 3.6; replica ids A=1, B=2, C=3)
 Start: `V_A = {a1,a2}` F `[(2,A)]`; `V_B = {a1,b1}` F `[(2,B)]`; `V_C = {a1,a2,c1}` F `[(3,C)]`.
@@ -279,15 +307,27 @@ Start: `V_A = {a1,a2}` F `[(2,A)]`; `V_B = {a1,b1}` F `[(2,B)]`; `V_C = {a1,a2,c
 
 **Interruption variant:** in Order 2, pull A←C is cut after `b1`. `V_A = {a1,a2,b1}` (closed; F `[(2,A),(2,B)]`). Resume: new `Have{[(2,A),(2,B)]}`, `K = {a1,a2,b1}`, `Δ = [c1]`. Same result.
 
-**Checkpoints:** if B labelled `[(2,B)]` "draft" and C labelled `[(3,C)]` "draft", after sync all replicas hold both records (same message, two versions); neither is dropped (4.6).
+**Checkpoints:** if B labelled `[(2,B)]` "draft" and C labelled `[(3,C)]` "draft" and both **published** them, after sync all replicas hold both records (same message, two versions); neither is dropped (4.6). Had C not published its label, only B's would appear on A and B.
 
-### 4.9 Escalations (product choices; not decided here)
-- **[escalation] E-1 Are checkpoints shared or private by default?**
-  - (a) Shared by default (every checkpoint syncs): simple, team sees all commits like git push of tags; cost: noisy lists, WIP labels leak.
-  - (b) Private by default, explicit "publish": like local git tags; cost: extra user step, "where is my commit" confusion across own devices.
-  - (c) Per-checkpoint flag with a repo-level default: flexible; cost: more UI/state, the flag itself must replicate.
-- **[escalation] E-2 Can checkpoints be removed or renamed?** The v0 proposal is grow-only. (a) Never (immutable history, simplest convergence); (b) tombstones (2P-set: a removed record can never come back; needs tombstone replication); (c) add movable named refs (LWW name → frontier, git-branch-like) as a separate concept, accepting that concurrent moves pick one winner and must surface a conflict.
-- **[escalation] E-3 How are rejected ops and their stuck descendants surfaced to users?** (a) silent log only; (b) visible warning with peer identity; (c) block sync with that peer. Tradeoff: safety vs. availability.
+**Concurrent ref move (two replicas, #15).** Replicas A=1, B=2 only, ops as in 3.6 without C: `a1=(1,A)`, then concurrently `a2=(2,A)` at A and `b1=(2,B)` at B.
+1. After `a1` synced, A creates ref `main` → `[(1,A)]`: move `m0 = {published, main, [(1,A)], stamp (2,A), supersedes []}` (Lamport = 1 + max(1) = 2), and publishes it; B receives `m0`. Heads `{m0}`, value `[(1,A)]` on both.
+2. Concurrently (no sync): A authors `a2`, then moves `main` → `[(2,A)]`: `mA`, stamp `(3,A)` (1 + max(op counter 2, move 2)), supersedes `[(2,A)]`. B authors `b1`, then moves `main` → `[(2,B)]`: `mB`, stamp `(3,B)`, supersedes `[(2,A)]`.
+3. Sync A↔B (ops, then `RefMoves`). Both hold ops `{a1,a2,b1}` and moves `{m0, mA, mB}`. Superseded: `m0`. Heads: `{mA, mB}`. Value: the head with the greatest stamp; `(3,A) < (3,B)` (equal Lamport, replica 1 < 2), so `main = [(2,B)]` on **both** replicas regardless of which side received first. Both derive the conflict `ref-move(main, heads [mA → [(2,A)], mB → [(2,B)]])`; A's move is not lost, it is visible as the losing head. State is unchanged by all of this: each replica still shows `State({a1,a2,b1})`.
+4. Resolution: A moves `main` → the merge `[(2,A),(2,B)]`: `mR`, stamp `(4,A)`, supersedes `[(3,A),(3,B)]`. After sync, heads `{mR}`, no conflict, `main = [(2,A),(2,B)]` (short id `aadfb58d`, 4.8) on both.
+Variant: if B had synced `mA` before moving, `mB` would supersede `(3,A)`, get stamp `(4,B)`, and there would be a single head (no conflict): a sequential move, not a concurrent one.
+
+### 4.9 Escalations
+Decided (user, 2026-09-26; no longer open):
+- **[decided] E-1** → [D-006](Decisions#d-006-checkpoint-visibility-private-by-default): option (b), checkpoints are private by default with an explicit publish (3.4, 4.6).
+- **[decided] E-2** → [D-007](Decisions#d-007-checkpoint-immutability-movable-refs-are-separate): option (c), checkpoints are immutable; movable named refs are a separate concept (3.8, 4.11).
+- **[decided] E-3** → [D-008](Decisions#d-008-rejected-ops-are-surfaced-naming-the-peer): option (b), visible warning naming the peer (4.5).
+
+Open (new product choices from #15; not decided here):
+- **[escalation] E-4 Can a ref be deleted?** (a) Never (simplest; stale names accumulate). (b) Delete as a special move `target = none` under the same LWW rule (a concurrent move can resurrect it, or lose to it, by stamp; convergent; name can be reused later). (c) Tombstone that permanently retires the name (2P-set; no resurrection, but a name can never be reused and a concurrent move is always overridden). Tradeoff: tidiness vs. surprise resurrection vs. permanent name loss.
+- **[escalation] E-5 Are new refs local or published by default?** (a) Local, explicit publish (the §3.8 proposal, mirrors D-006; extra step, "my branch isn't on my other device"). (b) Published by default (git-remote-like sharing; WIP branch names leak, and a published ref cannot be withdrawn). (c) Per-repo setting (flexible; more state/UI).
+- **[escalation] E-6 How is a `ref-move` conflict shown?** (a) Only as the LWW value, conflict visible on request. (b) Visible marker on the ref listing both heads until someone moves the ref again (the §4.11 data supports it). (c) Block further moves until resolved. Tradeoff: noise vs. awareness vs. friction. The data model keeps the heads in every option, so this is UI only.
+- **[escalation] E-7 Are ref moves restricted?** (a) Any target (§3.8 proposal). (b) Fast-forward only for published refs, others need a "force" flag (git-like safety; a concurrent version can then only be reached by moving to a merge). (c) Per-ref protection setting.
+- **[escalation] E-8 Local and published ref with the same name.** (a) Separate namespaces, shown qualified (e.g. `main` vs `published/main`, git-like). (b) Publishing a local ref of the same name as an existing published ref is a move of the published ref. (c) Refuse publish on collision.
 
 ### 4.10 Out of scope for v0 (open questions for later sections)
 - **[open question]** Wire format and canonical op encoding; per-version integrity digest (3.1).
@@ -296,3 +336,20 @@ Start: `V_A = {a1,a2}` F `[(2,A)]`; `V_B = {a1,b1}` F `[(2,B)]`; `V_C = {a1,a2,c
 - **[open question]** Partial / shallow clones (sync of a subtree or of history after a checkpoint).
 - **[open question]** Access control, authentication, signed ops (4.5).
 - **[open question]** Delta redundancy reduction (4.3) and buffer bounds (4.4).
+
+### 4.11 Ref replication (#15)
+- **[decision-proposal]** Only published refs replicate ([D-006](Decisions#d-006-checkpoint-visibility-private-by-default) applied by analogy, E-5). For each published ref name, replicas exchange the **grow-only set of move records** (`RefMoves`, 4.2), after ops, in the same session as checkpoints. Union is commutative, associative, idempotent, so every replica with the same move set has the same input. A sender sends only moves whose target is in its own `V`; a received move with an unresolvable target is kept and treated as pending for value selection (below) until the ops arrive.
+- **[decision-proposal]** **Concurrent-move rule: LWW by stamp over the heads, with a derived conflict record.** For ref `n` with resolvable move set `M`:
+  - `heads(M) = { m ∈ M | no m' ∈ M with stamp(m) ∈ supersedes(m') }`;
+  - `value(n) = target(m*)` where `m*` = the head with the greatest `stamp` (Lamport first, then ReplicaId; unique because stamps are unique);
+  - if `|heads| > 1`, the replica derives a `ref-move` conflict `{ ref: n, heads: [(stamp, author, target)] }` sorted by stamp. It is derived state (like 2.4 conflicts), so it is identical on every replica with the same `M`, and it disappears when a later move supersedes all heads.
+  All of this is a pure function of `M`, hence deterministic and convergent (4.7 #13).
+- **[decision-proposal]** A pending move (target unresolvable) is excluded entirely from `M`, both for superseding and for the value, so the value is a function of resolvable state only. Once all ops arrive (4.7 #1) every replica has the same `M`.
+- Why this rule (justification): it gives one usable value per ref at all times (a checkout target always exists), it is convergent without coordination, and it satisfies Architecture's "never silently drop concurrent intent" because the losing move stays in the set and is surfaced through the conflict heads (as [D-007](Decisions#d-007-checkpoint-immutability-movable-refs-are-separate)'s escalation text anticipated: "concurrent moves pick one winner and must surface a conflict"). The Lamport part makes a move authored after seeing another one win over it (4.7 #17), so the common sequential case behaves like "last move wins".
+- Alternatives considered:
+  - (a) **Plain LWW by (Lamport, replica), no conflict record**: simplest, but silently discards a concurrent move; rejected per Architecture.
+  - (b) **Multi-value register (all heads, no winner)**: never hides intent, but a ref has no single target until a user resolves it, so "checkout main" becomes ambiguous; the chosen rule keeps these heads anyway, so (b) is (chosen rule minus the pick).
+  - (c) **Auto-merge the heads' targets (`⊔` of versions, 3.2)**: always a single, lossless value, but it points the ref at a version nobody chose, and backward moves (resets) would be undone by merging; surprising.
+  - (d) **Moves as ops in the op log**: gets causal order for free, but makes ref moves part of versions, contradicting 3.5 #9 and D-004's "metadata beside the log".
+  - (e) **Wall-clock LWW**: not deterministic under clock skew; rejected.
+- Consistency: stamps use the same (Counter, ReplicaId) tie-break as the op order `<` (2.1); ref values are frontiers, so D-005 short ids and version ids (3.4) apply unchanged; equivocation caveats of 4.5 apply to targets (a target frontier names the same ids everywhere, but with an equivocating peer not necessarily the same State).
