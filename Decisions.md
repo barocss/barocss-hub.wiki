@@ -16,3 +16,14 @@ Format: D-NNN title / context / decision / evidence / date.
 - **Context:** Whether projection should treat names that differ only in case or Unicode normalization as colliding.
 - **Decision:** Option A. Projection compares names byte-exact. Case and Unicode-normalization clashes are handled at checkout time, per OS, in a future checkout Issue.
 - **Decided by:** human (2026-09-26), in the Hub Planner session.
+
+## D-004 User-facing commits: a commit is a named checkpoint
+- **Context:** Version model v0 (#11, Repository-Semantics §3.4 and the §3.2 "merge commit" wording). Does barocss-hub have a user-facing commit concept, and what does it mean?
+- **Decision:** Option B. A commit is a checkpoint with a message: a named label `{name/message, frontier, author, note}` on a version. Ops keep replicating live, and a commit does not make op groups atomic.
+- **Rejected:** A (checkpoints only, no commit concept). C (commit = atomic transaction), which would require redesigning the op model.
+- **Decided by:** human (2026-09-26), in the Hub Planner session.
+
+## D-005 Version ids: frontier-based short ids
+- **Context:** How versions are identified to users (#11, §3.4).
+- **Decision:** Option A. Frontier-based version ids are shown to users as short ids, like git short SHAs, alongside checkpoint names.
+- **Decided by:** human (2026-09-26), in the Hub Planner session.
