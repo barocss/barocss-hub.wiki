@@ -67,3 +67,28 @@ Format: D-NNN title / context / decision / evidence / date.
 - **Context:** Ref model (#15, E-8).
 - **Decision:** On a name clash the local ref wins for the bare name, and the published ref is addressed as `published/<name>` (like git's `origin/main`).
 - **Decided by:** human (2026-09-26), in the Hub Planner session.
+
+## D-014 Edit vs Delete: edit revives
+- **Context:** File content v0 (#18). A file is deleted on one replica while its content is concurrently edited on another.
+- **Decision:** Option B. The concurrent content edit revives the trashed file, consistent with [D-001](#d-001-move-vs-delete-move-revives). A conflict is recorded so the delete's intent stays visible. The exact behavior of an edit that causally follows the delete is left to the spec.
+- **Decided by:** human (2026-09-27), in the Hub Planner session.
+
+## D-015 Recreating a deleted published ref is fast-forward only
+- **Context:** Ref model (E-9).
+- **Decision:** A published ref name that was deleted can only be recreated fast-forward from its last value before the delete, so delete-then-recreate can't bypass D-012.
+- **Decided by:** human (2026-09-27), in the Hub Planner session.
+
+## D-016 Publishing onto an existing published ref
+- **Context:** Ref model (E-10).
+- **Decision:** Publishing local ref `n` when `published/n` exists is a fast-forward move of `published/n`, and a non-FF publish is rejected. The local ref is kept after publishing.
+- **Decided by:** human (2026-09-27), in the Hub Planner session.
+
+## D-017 Reserved `published/` prefix
+- **Context:** Ref model (E-11).
+- **Decision:** Local ref names starting with `published/` are invalid.
+- **Decided by:** human (2026-09-27), in the Hub Planner session.
+
+## D-018 Fast-forward against all heads during a ref conflict
+- **Context:** D-012 while a published ref has several concurrent heads.
+- **Decision:** A move must be fast-forward against ALL heads (its target ⊇ the merge of all head targets), so no published target is silently dropped.
+- **Decided by:** human (2026-09-27), in the Hub Planner session.
