@@ -1,5 +1,5 @@
 # Repository-Semantics
-Order: 1 repository model, 2 operation model, 3 concurrency matrix, 4 version model, 5 sync model.
+Order: 1 repository model, 2 operation model, 3 version model, 4 sync model. (The concurrency matrix is covered by the §2.7 scenario table, not a separate section.)
 Labels: **[decision-proposal]** = proposed, refinable with evidence; **[open question]** = unresolved.
 
 ## 1 Repository model
@@ -37,8 +37,8 @@ Invariants hold on every **converged state** (after applying any set of operatio
 ### 1.4 Deletion / TRASH
 - **[decision-proposal]** (changed by #4, supersedes the earlier tombstone-flag proposal) Delete is `move(node, parent = TRASH)`. The node record is kept with its last name and content; only its parent changes. Liveness = the node's ancestor chain reaches `ROOT` (not `TRASH`). Descendants of a trashed directory are therefore not live either, without touching them.
 - Why TRASH over a `deleted` flag: (a) one operation type (move) covers create/rename/reparent/delete, so one conflict rule (2.4) covers every structural race instead of two interacting rules (flag vs parent); (b) it is the representation proven convergent by Kleppmann et al. 2021 and used by Loro (Discussion #6); (c) restore is just a move out of TRASH and needs no extra state; (d) acyclicity (invariant 3) holds for trashed records automatically. Cost: move-vs-delete becomes a move-vs-move race whose outcome is a product decision (2.5).
-- **[open question]** Concurrent edit-vs-delete: does an edit revive the node or is it surfaced as a conflict? Section 3. (Under 2.3 a set-content on a trashed node is applied to the record but does not make it live.)
-- **[open question]** Garbage collection of TRASH subtrees and the op log (requires causal stability). Section 5.
+- **[open question]** Concurrent edit-vs-delete: does an edit revive the node or is it surfaced as a conflict? See §2.3 (edit vs delete) and §2.5 (move vs delete). (Under 2.3 a set-content on a trashed node is applied to the record but does not make it live.)
+- **[open question]** Garbage collection of TRASH subtrees and the op log (requires causal stability). Section 4 (sync model).
 
 ### 1.5 Filesystem projection
 - **[decision-proposal]** Projection is a pure, deterministic function `project(State) -> Map<Path, Entry>`: walk live nodes from `ROOT`; path of a node = path of parent + `/` + name. `Root` maps to the working-tree root.
@@ -53,7 +53,7 @@ Inputs: §1, Discussion #6 (research #2). Labels as above.
 
 ### 2.1 Operation envelope
 - **[decision-proposal]** `Op = {id: OpId, deps: Set<OpId>, payload}`. `OpId = (Counter, ReplicaId)` from the replica's single Lamport clock (1.1): before minting, `Counter = 1 + max(own last counter, max counter of all ops in deps)`. The author replica is `id.ReplicaId`.
-- **[decision-proposal]** `deps` = the current causal frontier (heads) of the author's op DAG at creation time. A version vector `Map<ReplicaId, Counter>` is a derived summary for sync (section 5), not part of the op.
+- **[decision-proposal]** `deps` = the current causal frontier (heads) of the author's op DAG at creation time. A version vector `Map<ReplicaId, Counter>` is a derived summary for sync (section 4), not part of the op.
 - **[decision-proposal]** Total order `<` on ops: by `(Counter, ReplicaId)` lexicographically. It extends causal order (if a ∈ deps*(b) then a < b) because of the Lamport rule. This order is the only tie-breaker; it carries no meaning.
 - **[decision-proposal]** An op is applied only after all its deps are present (causal delivery); ops received early are buffered.
 
@@ -101,6 +101,7 @@ Scenario: A deletes directory `d` (Move to TRASH); concurrently B moves `d` (or 
 4. **Tree invariants preserved**: after applying every prefix of the sorted op list, §1.3 invariants 1–6 hold.
 5. **No silent drop** (reworded by #8): for every structural op that is not invalid: a skipped cycle move loses exactly one conflict (its `cycle` conflict), even when a causally later move of the node exists; otherwise the op either takes effect in the final state or is overwritten by a causally later Applied op (zero losses), or appears as `loser` in exactly one `same-node-move` conflict. Invalid ops are never losers (only `invalid-op`, 2.2). Holds for any number of concurrent moves of one node (2.4). `revived` conflicts (2.5) have no loser and do not count toward per-loser conflicts. (Test: `no_silent_drop` inside property `shuffled_duplicated_delivery_converges`.)
 6. **Idempotence**: applying an already-present op is a no-op.
+7. **Own-chain deps** (#11): an author's `deps` always include its own previous op (directly or transitively), so each replica's ops form a causal chain. Follows from 2.1 (`deps` = the author's current frontier). §3.1 (version vector determines the version) and §3.5 #7 rely on it. Property: for every op `b` by replica `r` with a previous op `a` by `r`, `a ∈ deps*(b)`.
 
 ### 2.7 Worked scenarios (replicas A, B, C; initial tree `/a/`, `/b/`, `/a/x` unless stated; ops concurrent; assume A's op < B's op < C's op in `<`)
 | # | A | B | Converged state | Conflict recorded |
@@ -129,7 +130,7 @@ Inputs: §1, §2, Architecture, Discussion #6, Issue #11. Labels as above. Notat
   - *Cheap*: size = number of concurrent heads (usually 1 to a few), updated in O(|deps|) per op; comparison needs only membership tests (3.2). A hash would need to be recomputed per version and cannot answer ancestor/concurrent questions by itself.
   - *Same shape as `deps`*: an op's `deps` is exactly the frontier of the author's version at authoring time (2.1), so "the version an op was made against" is already named this way.
   - Cost / limitation: a frontier names a version only relative to an op store that can resolve its OpIds; it does not detect a peer that reuses an OpId for different payloads (violating 2.6 #1).
-- **[open question]** Optional integrity digest per version (e.g. hash over the canonical encoding of the op set, or a Merkle-DAG hash where each op hashes its payload and its deps' hashes). Useful against buggy/malicious peers and for fast sync equality checks. Depends on the wire format; decide with the sync model (section 5).
+- **[open question]** Optional integrity digest per version (e.g. hash over the canonical encoding of the op set, or a Merkle-DAG hash where each op hashes its payload and its deps' hashes). Useful against buggy/malicious peers and for fast sync equality checks. Depends on the wire format; decide with the sync model (section 4).
 - **[decision-proposal]** Derived **version vector** `VV(V): ReplicaId → Counter`, `VV(V)[r] = max{c | (c, r) ∈ V}` (absent = 0). Because each op's deps include the author's current frontier, a replica's own ops form a causal chain; so a causally closed `V` contains, for each replica `r`, exactly the ops of `r` with `Counter ≤ VV(V)[r]`. Hence `VV` also determines `V` (given the store). It is a summary for sync, not the identity: its size grows with the number of replicas ever seen, while the frontier stays small. (Counters of one replica are not contiguous because of the Lamport rule, so `VV[r] = c` does not mean `c` ops.)
 
 ### 3.2 Comparison and merge
@@ -139,7 +140,7 @@ Inputs: §1, §2, Architecture, Discussion #6, Issue #11. Labels as above. Notat
   - **concurrent** otherwise (neither contains the other).
   Equivalent test on vectors: `V1 ⊆ V2` iff `VV(V1) ≤ VV(V2)` pointwise.
 - **[decision-proposal]** **Merge** `V1 ⊔ V2 = V1 ∪ V2`. It is causally closed: if `o ∈ V1 ∪ V2`, then `o` is in some `Vi`, which is closed, so `deps(o) ⊆ Vi ⊆ V1 ∪ V2`. Its frontier is `F(V1 ⊔ V2) = max≺(F(V1) ∪ F(V2))` (drop any listed op that is below another listed op). Merging never creates an op: a merge is not recorded in the log. The next op authored on the merged version has `deps = F(V1 ⊔ V2)`, which is the git "merge commit" analogue.
-- **[decision-proposal]** **Common ancestor** `V1 ⊓ V2 = V1 ∩ V2` is also causally closed (both are closed), and is the greatest common ancestor. It is the natural "what both sides already have" point for sync (section 5) and for showing a diff since the fork. Versions form a distributive lattice under ⊆, with ⊔ as join and ⊓ as meet.
+- **[decision-proposal]** **Common ancestor** `V1 ⊓ V2 = V1 ∩ V2` is also causally closed (both are closed), and is the greatest common ancestor. It is the natural "what both sides already have" point for sync (section 4) and for showing a diff since the fork. Versions form a distributive lattice under ⊆, with ⊔ as join and ⊓ as meet.
 - Merging versions needs no conflict resolution step at this level: all conflict handling is already in the deterministic fold (2.3–2.5), so the merged state is simply `State(V1 ∪ V2)`.
 
 ### 3.3 State, conflicts and projection as functions of a version
@@ -189,7 +190,7 @@ Comparisons: A's version is an **ancestor** of C's (`(2,A) ∈ V_C`). A vs B and
 Merge B ⊔ C: op set `{a1, a2, b1, c1}` (closed: each op's deps are inside). Frontier = `max≺([(2,B)] ∪ [(3,C)])` = `[(2,B), (3,C)]` (neither is below the other). VV `(2,2,3)`. State = fold in `<` order `a1 < a2 < b1 < c1`: `/q/f` and `/q/g` (B's file follows its parent's rename, since `f`'s parent is the NodeId `(1,A)`, not the path). No conflicts. Then merging A in changes nothing (`V_A ⊆ V_B ⊔ V_C`), so all three replicas reach frontier `[(2,B), (3,C)]` and projection `/q/f`, `/q/g`.
 If B now authors `b2 = (4,B)` (e.g. edits `/q/f`), its deps are `[(2,B), (3,C)]`, and the frontier collapses to `[(4,B)]`.
 
-### 3.7 Out of scope for v0 (open questions for the sync model, section 5)
+### 3.7 Out of scope for v0 (open questions for the sync model, section 4)
 - **[open question]** Wire format and canonical op encoding (needed for the digest in 3.1).
 - **[open question]** Sync protocol: exchanging frontiers / version vectors, computing `V_remote \ V_local` from `⊓`, and buffering of ops with missing deps.
 - **[open question]** Garbage collection and log compaction (needs causal stability: ops below every known replica's frontier); how old versions stay reconstructible (3.3) after compaction, e.g. via stored snapshots at checkpoints.
