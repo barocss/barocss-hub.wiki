@@ -42,3 +42,28 @@ Format: D-NNN title / context / decision / evidence / date.
 - **Context:** Sync model (#14, escalation E-3). What happens to ops rejected on receipt and their causally stuck descendants?
 - **Decision:** Option b. Rejected ops and their stuck descendants show a visible warning naming the peer.
 - **Decided by:** human (2026-09-26), in the Hub Compute session.
+
+## D-009 Refs can be deleted (replicated record)
+- **Context:** Ref model (#15, E-4).
+- **Decision:** Refs can be deleted. Deletion is a replicated ref record, so it converges like moves.
+- **Decided by:** human (2026-09-26), in the Hub Planner session.
+
+## D-010 New refs are local by default
+- **Context:** Ref model (#15, E-5).
+- **Decision:** New refs are local by default. Publishing is explicit, consistent with [D-006](#d-006-checkpoint-visibility-private-by-default).
+- **Decided by:** human (2026-09-26), in the Hub Planner session.
+
+## D-011 Ref-move conflicts are surfaced
+- **Context:** Ref model (#15, E-6).
+- **Decision:** A ref-move conflict is shown as a warning in `hub status`, like D-008's surfaced warnings.
+- **Decided by:** human (2026-09-26), in the Hub Planner session.
+
+## D-012 Published refs are fast-forward only
+- **Context:** Ref model (#15, E-7).
+- **Decision:** Published refs allow fast-forward moves only. A move to a version that isn't a descendant of the current target is rejected locally, and history already published isn't dropped.
+- **Decided by:** human (2026-09-26), in the Hub Planner session.
+
+## D-013 Name clash: local ref wins, published as `published/<name>`
+- **Context:** Ref model (#15, E-8).
+- **Decision:** On a name clash the local ref wins for the bare name, and the published ref is addressed as `published/<name>` (like git's `origin/main`).
+- **Decided by:** human (2026-09-26), in the Hub Planner session.
