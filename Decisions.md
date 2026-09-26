@@ -27,3 +27,18 @@ Format: D-NNN title / context / decision / evidence / date.
 - **Context:** How versions are identified to users (#11, §3.4).
 - **Decision:** Option A. Frontier-based version ids are shown to users as short ids, like git short SHAs, alongside checkpoint names.
 - **Decided by:** human (2026-09-26), in the Hub Planner session.
+
+## D-006 Checkpoint visibility: private by default
+- **Context:** Sync model (#14, escalation E-1). Do checkpoints replicate to peers automatically?
+- **Decision:** Option b. Checkpoints are private by default. Sharing needs an explicit publish step.
+- **Decided by:** human (2026-09-26), in the Hub Compute session.
+
+## D-007 Checkpoint immutability; movable refs are separate
+- **Context:** Sync model (#14, escalation E-2). Can checkpoints be removed or renamed?
+- **Decision:** Option c. Checkpoints themselves are never removed or renamed. Movable named refs (like branches) are added as a separate concept.
+- **Decided by:** human (2026-09-26), in the Hub Compute session.
+
+## D-008 Rejected ops are surfaced, naming the peer
+- **Context:** Sync model (#14, escalation E-3). What happens to ops rejected on receipt and their causally stuck descendants?
+- **Decision:** Option b. Rejected ops and their stuck descendants show a visible warning naming the peer.
+- **Decided by:** human (2026-09-26), in the Hub Compute session.
