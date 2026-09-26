@@ -92,3 +92,23 @@ Format: D-NNN title / context / decision / evidence / date.
 - **Context:** D-012 while a published ref has several concurrent heads.
 - **Decision:** A move must be fast-forward against ALL heads (its target ⊇ the merge of all head targets), so no published target is silently dropped.
 - **Decided by:** human (2026-09-27), in the Hub Planner session.
+
+## D-019 Case clash at checkout: skip only the clashing files
+- **Context:** Checkout (#19), refining [D-003](#d-003-name-comparison-byte-exact). Names that differ only by case on a case-insensitive filesystem.
+- **Decision:** Checkout skips only the clashing file(s), marks them "unmaterialized" (shown in status), and materializes the rest. It does not refuse the whole checkout.
+- **Decided by:** human (2026-09-27), in the Hub Planner session.
+
+## D-020 Recording requires the working directory at head
+- **Context:** Checkout (#19). Recording changes from an older checked-out version.
+- **Decision:** Stays refused. `record` and mutating commands require the working directory to be at head. Recording from an older version waits for the refs/branch model and is designed together with sync.
+- **Decided by:** human (2026-09-27), in the Hub Planner session.
+
+## D-021 CorruptBlob and DuplicateReplica are warning reasons
+- **Context:** #21.
+- **Decision:** CorruptBlob and DuplicateReplica are [D-008](#d-008-rejected-ops-are-surfaced-naming-the-peer) warning reasons, shown in the same warning surface.
+- **Decided by:** human (2026-09-27), in the Hub Planner session.
+
+## D-022 DuplicateReplica stops sync with that replica
+- **Context:** #21. Two replicas share an id (for example a copied `.hub/`).
+- **Decision:** Stop syncing with that replica and tell the user to give it a new replica id. Don't keep accepting its ops.
+- **Decided by:** human (2026-09-27), in the Hub Planner session.
