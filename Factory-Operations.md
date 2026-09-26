@@ -1,0 +1,2 @@
+# Factory-Operations
+GitHub is the control plane (Issues, Discussions, Wiki); local git is the execution plane (code only). Flow: Planner → Compute (worktree, local commit `#N: ...`) → Review (PASS/REPAIR/REPLAN/ESCALATE) → Mentor integrates onto main, runs cargo test --workspace, pushes, and closes the Issue. No PRs for routine work. Research Discussions go in the **Ideas** category (custom categories cannot be created via the API; a human may add a 'Research' category).
