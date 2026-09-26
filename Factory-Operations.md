@@ -1,2 +1,16 @@
-# Factory-Operations
-GitHub is the control plane (Issues, Discussions, Wiki); local git is the execution plane (code only). Flow: Planner → Compute (worktree, local commit `#N: ...`) → Review (PASS/REPAIR/REPLAN/ESCALATE) → Mentor integrates onto main, runs cargo test --workspace, pushes, and closes the Issue. No PRs for routine work. Research Discussions go in the **Ideas** category (custom categories cannot be created via the API; a human may add a 'Research' category).
+# Factory Operations
+GitHub is the control plane (Issues, Discussions, Wiki). Local git is the execution plane (code only).
+
+## Roles and communication
+Mentor ↔ Planner only. Planner dispatches to Compute and Review and collects their results. Mentor is the Integrator and handles escalations.
+
+## Branches
+- `develop` (local, integration worktree `.claude/worktrees/hub-integration`) is the integration branch. `main` is release-only.
+- Compute branches are cut from local develop as `hub/issue-N`, one worktree each. Commits are `#N: ...`.
+- After Review PASS, the Integrator runs `git merge --no-ff hub/issue-N` into develop, then `cargo fmt --check && cargo clippy --workspace -- -D warnings && cargo test --workspace` on develop, then closes the Issue and removes the task worktree.
+- Nothing is pushed during routine work. At release, push develop and open a single develop → main PR.
+- No force-push, no rewriting develop or main, no squash or rebase: plain merges only. No checkpoint PRs until CI and branch protection exist.
+- Wiki- or Discussion-only results are closed by the Planner after PASS.
+
+## Other
+Research Discussions go in the **Ideas** category. Git identity: easylogic <cyberuls@gmail.com>. Decisions: see [[Decisions]].
