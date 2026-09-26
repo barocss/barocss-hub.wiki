@@ -156,7 +156,7 @@ Inputs: §1, §2, Architecture, Discussion #6, Issue #11. Labels as above. Notat
 - **[decision-proposal]** *As implemented (#13, `crates/hub-core/src/checkpoint.rs`).* `Checkpoint { message, frontier, author: ReplicaId, note: Option }`; `frontier` is always stored canonical (`F(V)`, sorted by `<`), built from a version or from any resolvable id set (absorbed by down-closure; an unresolvable id is `Missing`, i.e. pending). The local list is insertion-ordered and allows duplicate messages and several labels per version. Property-tested: adding checkpoints leaves the op set, `State`, `Conflicts` and `Projection` unchanged, and `downclose(frontier)` returns the labelled version.
 - **[decision-proposal]** *Version id encoding v0 (#13).* `id(V) = SHA-256("barocss-hub/version/v0\n" ‖ u64_be(|F|) ‖ for f in F(V) in < order: u64_be(f.counter) ‖ u128_be(f.replica))`. Defined for any frontier size, including genesis (`|F| = 0`). Shown as lowercase hex; the default short id is the first 8 digits. Replica- and delivery-order-independent because `F(V)` is.
 - **[decision-proposal]** *Short-id resolution (#13).* A prefix resolves against a **version index**, not all versions (the version set of a store is exponential): genesis, the principal version `downclose({o})` of every op, plus explicitly added versions (checkpoints, heads, merge results). Prefix: 4 to 64 hex digits, case-insensitive; otherwise invalid. Result: unique match, not found, or ambiguous with the sorted list of matching full ids. Display lengthens the short id past 8 digits until it is unique in the index (git-style). An unindexed version must be named by its full id or a checkpoint.
-- **[open question]** How checkpoint labels themselves replicate (a separate grow-only set, a LWW map from name to frontier, or ops in the log) and what happens when two replicas assign the same name to different frontiers. Belongs with the sync model.
+- **[open question]** How checkpoint labels themselves replicate (a separate grow-only set, a LWW map from name to frontier, or ops in the log) and what happens when two replicas assign the same name to different frontiers. Belongs with the sync model; proposed in §4.6 (grow-only set), with escalations in §4.9.
 - **[resolved]** Multi-op short-id encoding (a frontier can hold several OpIds): resolved by the version id encoding v0 above (#13).
 
 ### 3.5 Testable properties
@@ -189,9 +189,108 @@ Comparisons: A's version is an **ancestor** of C's (`(2,A) ∈ V_C`). A vs B and
 Merge B ⊔ C: op set `{a1, a2, b1, c1}` (closed: each op's deps are inside). Frontier = `max≺([(2,B)] ∪ [(3,C)])` = `[(2,B), (3,C)]` (neither is below the other). VV `(2,2,3)`. State = fold in `<` order `a1 < a2 < b1 < c1`: `/q/f` and `/q/g` (B's file follows its parent's rename, since `f`'s parent is the NodeId `(1,A)`, not the path). No conflicts. Then merging A in changes nothing (`V_A ⊆ V_B ⊔ V_C`), so all three replicas reach frontier `[(2,B), (3,C)]` and projection `/q/f`, `/q/g`.
 If B now authors `b2 = (4,B)` (e.g. edits `/q/f`), its deps are `[(2,B), (3,C)]`, and the frontier collapses to `[(4,B)]`.
 
-### 3.7 Out of scope for v0 (open questions for the sync model, section 4)
+### 3.7 Out of scope for v0 (open questions for the sync model, section 4; addressed in §4 as noted)
 - **[open question]** Wire format and canonical op encoding (needed for the digest in 3.1).
-- **[open question]** Sync protocol: exchanging frontiers / version vectors, computing `V_remote \ V_local` from `⊓`, and buffering of ops with missing deps.
+- **[addressed in §4.2–4.4]** Sync protocol: exchanging frontiers / version vectors, computing `V_remote \ V_local` from `⊓`, and buffering of ops with missing deps.
 - **[open question]** Garbage collection and log compaction (needs causal stability: ops below every known replica's frontier); how old versions stay reconstructible (3.3) after compaction, e.g. via stored snapshots at checkpoints.
-- **[open question]** Replication and conflict rules for checkpoint labels (3.4).
+- **[addressed in §4.6, escalations E-1/E-2 in §4.9]** Replication and conflict rules for checkpoint labels (3.4).
 - **[open question]** Shallow/partial clones: a version whose down-closure is not fully present locally.
+
+## 4 Sync model
+Inputs: §1–§3, [D-004](Decisions#d-004-user-facing-commits-a-commit-is-a-named-checkpoint), [D-005](Decisions#d-005-version-ids-frontier-based-short-ids), Issue #14, code on develop `ca593fb` (`tree::Replica`, `version.rs`, `checkpoint.rs`). Labels as above. Notation: `V_A` = the applied (causally closed) op set of replica A; `F_A = F(V_A)`; `K ⊆ V` means "known"; pending (buffered) ops are **not** part of `V_A`.
+
+### 4.1 Goal and invariant
+- **[decision-proposal]** A **sync session** between A and B is complete when both hold `V_A ⊔ V_B = V_A ∪ V_B` (3.2) as their applied op set, i.e. both report the frontier `max≺(F_A ∪ F_B)`. By 3.3 they then show the same `State`, `Conflicts`, `Projection` and version id (3.4).
+- **[decision-proposal]** Sync only ever *adds* ops: `V_A` before ⊆ `V_A` after. No op is lost; duplicates are no-ops (2.6 #6), so an op received twice has effect once. Sync never authors ops and never creates merge records (3.2).
+- **[decision-proposal]** Sync is transport-agnostic and one-directional per half: "pull from B" makes `V_A := V_A ∪ V_B`. A full sync is pull in both directions; the two halves are independent and may run concurrently or in either order.
+
+### 4.2 Messages (abstract; fields only, no wire encoding)
+- **[decision-proposal]**
+  - `Have { frontier: [OpId], vv_hint: Option<VersionVector> }` — the requester's `F_A` (authoritative) and optionally `VV(V_A)` (hint only).
+  - `Ops { ops: [Op], sender_frontier: [OpId], done: bool }` — a batch of ops sorted by `<`; may be split over several messages; `sender_frontier` = `F_B` at the start of the answer.
+  - `Need { ids: [OpId] }` — ids the requester lacks (e.g. deps of buffered ops, or entries of `sender_frontier` still missing after a batch).
+  - `Checkpoints { records: [Checkpoint] }` — see 4.6.
+- Pull from B: A → `Have`; B → `Ops…(done)`; A applies; if some id of `sender_frontier` is not in `V_A` (possible only if B's log grew or the answer was truncated), A sends `Need` or a fresh `Have` (4.4). Then `Checkpoints` in either direction.
+
+### 4.3 Delta computation (frontier authoritative, VV a hint)
+- **[decision-proposal]** B computes the **known-to-A set** `K = downclose(F_A ∩ V_B)` — only frontier ids B can resolve. Because `V_A` is causally closed, `K ⊆ V_A`. B sends `Δ = V_B \ K` in `<` order. Then `V_A ∪ Δ ⊇ V_B`, so one answer always suffices for completeness.
+- `Δ` may contain ops A already has (when some of A's frontier ops are unknown to B, their down-closure cannot be subtracted). This is only redundancy, removed by idempotence. **[open question]** Reducing it: a multi-round ancestor search (A lists older ids, like git's `have` negotiation), or a digest per version (3.1), once the wire format exists.
+- **[decision-proposal]** `Δ` is causally closed *relative to* `V_A`: every dep of an op in `Δ` is in `K ⊆ V_A` or earlier in `Δ` (since `<` extends `≺`, 2.1). So A never has to buffer ops from a single well-behaved sender.
+- **[decision-proposal]** **Stale or wrong VV hint (2.6 #7).** The `vv_hint` must never be used to *exclude* ops from `Δ` beyond `K`. It may only be used for estimates (expected delta size, progress bars, a fast "possibly up to date" pre-check that is then confirmed by the frontier). Reason: a hint that is *lower* than the truth (stale, from an earlier session) only causes redundant sends, but a hint that is *higher* or does not determine the version (a peer whose ops violate the own-chain rule, 2.6 #7, where `VV[r] = c` does not imply all of `r`'s ops `≤ c` are present, or a buggy peer) would make B skip ops A lacks, i.e. op loss. `version::from_vv` / `compare_vv` are meaningful only when `own_chain_ok` holds (3.1), which a peer cannot prove.
+  - **[open question]** An optimization that uses the VV to exclude ops when both peers attest own-chain validity (e.g. after a digest check). Not in v0.
+
+### 4.4 Partial and interrupted sync
+- **[decision-proposal]** The receiver applies ops one at a time in arrival order through the causal buffer (2.1; code: `Replica::receive`, which dedups by id and holds ops with missing deps in `pending`). Its applied set is causally closed after every step (3.5 #1), so an interruption at any point leaves A at a **valid version**: `V_A_old ∪ P` where `P` is a `<`-prefix of `Δ` (closed by 4.3) plus whatever buffered ops became ready.
+- **[decision-proposal]** A advertises only its applied frontier, never pending ops. Buffered ops may be kept or dropped after an interruption; either way correctness is unaffected because they are not part of `V_A`.
+- **[decision-proposal]** Resume = start a new session with the current `Have`. No session state is needed: `K` is recomputed from the new frontier, so already-delivered ops are skipped (or resent redundantly) and nothing is missed. Persisting an op to the store before acknowledging it is the durability boundary; the exact unit (per op / per batch) is an implementation choice.
+- **[decision-proposal]** Ops arriving from several peers or relayed out of order are buffered until their deps arrive; A sends `Need { ids }` for missing deps of buffered ops. **[open question]** Buffer bound and eviction policy for ops whose deps never arrive.
+
+### 4.5 Validation hooks: reject vs buffer vs record
+| Check | Where | Result | Why |
+|---|---|---|---|
+| Malformed / undecodable message or op | on receive | **reject** (drop, report peer) | no op identity to reason about; wire format is out of scope |
+| Unknown deps | on receive | **buffer** in `pending` (2.1), request with `Need` | causal delivery |
+| Duplicate id, same payload | on receive | **no-op** (2.6 #6) | idempotence |
+| Duplicate id, different payload (violates 2.6 #1) | on receive | **reject** the newcomer, keep the first; flag peer | **[decision-proposal]** detectable only by comparing payloads; see note |
+| Lamport violation `d ∈ deps(o)` but not `d < o` (2.6 #2) | when `o` leaves the buffer (deps present) | **reject** `o` **[decision-proposal]** | `<` would not extend `≺`; every replica computes the same verdict from `o` and its deps alone |
+| Own-chain violation (2.6 #7) | — | **accept** | 2.6 #7 decision: VV is only a hint |
+| Semantically invalid op (2.2: reserved ids, unknown node, bad name, File parent, …) | at evaluation | **accept into the log**, no-op + `invalid-op` conflict | must be deterministic on every replica; rejecting would make replicas diverge depending on which ones saw it |
+| Cycle move | at evaluation | accept; `cycle` conflict (2.4) | depends on position in `<` |
+- **[decision-proposal]** Rejection is allowed only for checks that depend on the op and its deps alone (context-free), so all honest replicas reject the same ops. Descendants of a rejected op stay permanently pending (their deps can never be satisfied) and are never applied. **[open question]** How to surface/quarantine such ops to the user.
+- Note (code gap, not a contradiction): `Replica::receive` at `ca593fb` dedups by id without comparing payloads and does not check Lamport consistency; implementing the two rejects above is future work.
+- **[open question]** Authentication and authorization (who may send which ops, signed ops, per-path permissions) are out of scope for v0.
+
+### 4.6 Checkpoint replication
+- **[decision-proposal]** Checkpoints (3.4) replicate **separately from the op log**, as a **grow-only set** of immutable records, exchanged after ops in the same session (`Checkpoints` message). The set union is commutative, associative and idempotent, so it converges like ops do, and it never touches any version (3.5 #9). A record's identity is the whole record `{message, frontier, author, note}` (a content hash once a wire format exists); duplicates collapse.
+- **[decision-proposal]** Messages are **not unique keys**: two checkpoints with the same message on different frontiers both survive (this matches the local list at `ca593fb`, which allows duplicate messages and several labels per version). No last-writer-wins on names in v0; LWW would need a clock for labels and silently drops one user's label, conflicting with "never silently drop concurrent intent" (Architecture).
+- **[decision-proposal]** A sender sends only checkpoints whose frontier is in its own `V` (so after the op half, the receiver can resolve them); a received checkpoint whose frontier is not resolvable is kept **pending** (3.4) until sync delivers the ops, and is not shown as a valid version label.
+- Alternatives considered: (a) checkpoints as ops in the log — gives causal order and history for labels but makes metadata part of versions, contradicting "adding a checkpoint never changes any version" (3.4, D-004); (b) LWW map name → frontier — git-branch-like movable refs, but loses concurrent labels.
+- **[escalation]** see E-1, E-2 in 4.9.
+
+### 4.7 Testable properties
+1. **Sync reaches the join**: for random histories, after `sync(A,B)` both applied sets equal `V_A ∪ V_B` and both frontiers equal `max≺(F_A ∪ F_B)`.
+2. **Monotone, no loss**: every op in `V_A` before sync is in `V_A` after; every op in `V_B` is in `V_A` after a complete pull.
+3. **Idempotent**: `sync(A,B); sync(A,B)` = `sync(A,B)`; the second session applies zero new ops.
+4. **Commutative / order-independent**: `sync(A,B)` = `sync(B,A)`; for three replicas, any sequence of pairwise syncs that connects all of them (and is then closed with enough rounds) ends at `V_A ∪ V_B ∪ V_C` on all, with the same frontier and version id.
+5. **Delta closure**: every `<`-prefix of `Δ` united with `V_A` is causally closed (so the receiver never buffers from one honest sender).
+6. **Interruption safety**: cutting the op stream after any `k` ops leaves A at a causally closed version `⊆ V_A ∪ V_B`; a subsequent full sync reaches property 1.
+7. **Stale/wrong VV hint never loses ops**: for any `vv_hint` (random, stale, too high, or taken from a store violating 2.6 #7), the resulting `V_A` equals property 1's result. (Generator: histories with deliberate own-chain violations, as in test `own_chain_violation_is_detected`.)
+8. **Duplicates and reordering**: delivering `Δ` duplicated and shuffled through the buffer yields the same `V_A` and `pending_len() = 0` at the end.
+9. **Semantically invalid ops replicate**: an op that is `invalid-op` (2.2) arrives on every replica and produces the same `invalid-op` conflict everywhere.
+10. **Checkpoint convergence**: after checkpoint exchange, both replicas hold the same checkpoint set (union); pending status depends only on the local op set; checkpoint exchange changes no version.
+
+### 4.8 Worked example (continues 3.6; replica ids A=1, B=2, C=3)
+Start: `V_A = {a1,a2}` F `[(2,A)]`; `V_B = {a1,b1}` F `[(2,B)]`; `V_C = {a1,a2,c1}` F `[(3,C)]`.
+
+**Order 1: A↔B, then B↔C, then C↔A.**
+- A↔B, pull A←B: A sends `Have{[(2,A)], vv_hint=(2,0,0)}`. `(2,A) ∉ V_B`, so `K = ∅` and `Δ = [a1, b1]`; `a1` is a duplicate no-op at A. Pull B←A: `K = ∅`, `Δ = [a1, a2]`. Now `V_A = V_B = {a1,a2,b1}`, F `[(2,A),(2,B)]` (short id `aadfb58d`).
+- B↔C, pull C←B: C's frontier `[(3,C)]` unknown to B, `K = ∅`, `Δ = [a1,a2,b1]` (a1, a2 redundant). Pull B←C (halves run sequentially): B sends `Have{[(2,A),(2,B)]}`; C now holds both, `K = {a1,a2,b1}`, `Δ = [c1]`. Both: `{a1,a2,b1,c1}`, F `[(2,B),(3,C)]`.
+- C↔A: pull A←C: `K = downclose({(2,A),(2,B)}) = {a1,a2,b1}`, `Δ = [c1]`. Pull C←A: `K = V_A`, `Δ = ∅`.
+
+**Order 2: B↔C, then A↔C (A↔B not needed).**
+- B↔C: pull C←B: `K = ∅`, `Δ = [a1,b1]` → C `{a1,a2,b1,c1}`; pull B←C: B sends `Have{[(2,B)]}`; C now holds `b1`, `K = {a1,b1}`, `Δ = [a2, c1]`. (Had the halves run concurrently, C might not yet resolve `(2,B)`: `K = ∅`, `Δ = [a1,a2,c1]`, same result with one redundant op.) Both: `{a1,a2,b1,c1}`.
+- A↔C: pull A←C: `K = downclose({(2,A)}) = {a1,a2}`, `Δ = [b1, c1]`; pull C←A: `Δ = ∅`.
+
+**Result (both orders):** every replica holds `{a1,a2,b1,c1}`, frontier `[(2,B),(3,C)]`, VV `(2,2,3)`, projection `/q/f`, `/q/g`, no conflicts (3.6), version id `ac652fa3bae659478269f983eb34f25b5ba1b4f3d6e169d773147e4c4fea5003`, short id **`ac652fa3`** (encoding v0, 3.4; computed with the formula and cross-checked against the `GOLDEN_ONE` vector in `tests/checkpoint.rs`).
+
+**Stale hint variant:** in Order 2, A sends `vv_hint = (1,0,0)` from an old session instead of `(2,0,0)`. B/C ignore it for exclusion; `K` comes from the frontier `[(2,A)]`, so `Δ` is unchanged. A deliberately *too high* hint `(2,2,3)` would, if trusted, make C send nothing and A would miss `b1`, `c1` — which is why 4.3 forbids hint-based exclusion.
+
+**Interruption variant:** in Order 2, pull A←C is cut after `b1`. `V_A = {a1,a2,b1}` (closed; F `[(2,A),(2,B)]`). Resume: new `Have{[(2,A),(2,B)]}`, `K = {a1,a2,b1}`, `Δ = [c1]`. Same result.
+
+**Checkpoints:** if B labelled `[(2,B)]` "draft" and C labelled `[(3,C)]` "draft", after sync all replicas hold both records (same message, two versions); neither is dropped (4.6).
+
+### 4.9 Escalations (product choices; not decided here)
+- **[escalation] E-1 Are checkpoints shared or private by default?**
+  - (a) Shared by default (every checkpoint syncs): simple, team sees all commits like git push of tags; cost: noisy lists, WIP labels leak.
+  - (b) Private by default, explicit "publish": like local git tags; cost: extra user step, "where is my commit" confusion across own devices.
+  - (c) Per-checkpoint flag with a repo-level default: flexible; cost: more UI/state, the flag itself must replicate.
+- **[escalation] E-2 Can checkpoints be removed or renamed?** The v0 proposal is grow-only. (a) Never (immutable history, simplest convergence); (b) tombstones (2P-set: a removed record can never come back; needs tombstone replication); (c) add movable named refs (LWW name → frontier, git-branch-like) as a separate concept, accepting that concurrent moves pick one winner and must surface a conflict.
+- **[escalation] E-3 How are rejected ops and their stuck descendants surfaced to users?** (a) silent log only; (b) visible warning with peer identity; (c) block sync with that peer. Tradeoff: safety vs. availability.
+
+### 4.10 Out of scope for v0 (open questions for later sections)
+- **[open question]** Wire format and canonical op encoding; per-version integrity digest (3.1).
+- **[open question]** Transport (HTTP, git remote helper, p2p), discovery, concurrency of sessions.
+- **[open question]** GC / log compaction and causal stability (3.7).
+- **[open question]** Partial / shallow clones (sync of a subtree or of history after a checkpoint).
+- **[open question]** Access control, authentication, signed ops (4.5).
+- **[open question]** Delta redundancy reduction (4.3) and buffer bounds (4.4).
