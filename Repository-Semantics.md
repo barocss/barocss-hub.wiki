@@ -231,12 +231,13 @@ Inputs: §1–§3, [D-004](Decisions#d-004-user-facing-commits-a-commit-is-a-nam
 | Malformed / undecodable message or op | on receive | **reject** (drop, report peer) | no op identity to reason about; wire format is out of scope |
 | Unknown deps | on receive | **buffer** in `pending` (2.1), request with `Need` | causal delivery |
 | Duplicate id, same payload | on receive | **no-op** (2.6 #6) | idempotence |
-| Duplicate id, different payload (violates 2.6 #1) | on receive | **reject** the newcomer, keep the first; flag peer | **[decision-proposal]** detectable only by comparing payloads; see note |
+| Duplicate id, different payload (violates 2.6 #1) | on receive | local measure only: keep the first, reject the newcomer; flag peer | **[open question]** equivocation; not convergent in v0, see note below |
 | Lamport violation `d ∈ deps(o)` but not `d < o` (2.6 #2) | when `o` leaves the buffer (deps present) | **reject** `o` **[decision-proposal]** | `<` would not extend `≺`; every replica computes the same verdict from `o` and its deps alone |
 | Own-chain violation (2.6 #7) | — | **accept** | 2.6 #7 decision: VV is only a hint |
 | Semantically invalid op (2.2: reserved ids, unknown node, bad name, File parent, …) | at evaluation | **accept into the log**, no-op + `invalid-op` conflict | must be deterministic on every replica; rejecting would make replicas diverge depending on which ones saw it |
 | Cycle move | at evaluation | accept; `cycle` conflict (2.4) | depends on position in `<` |
 - **[decision-proposal]** Rejection is allowed only for checks that depend on the op and its deps alone (context-free), so all honest replicas reject the same ops. Descendants of a rejected op stay permanently pending (their deps can never be satisfied) and are never applied. **[open question]** How to surface/quarantine such ops to the user.
+- **[open question]** Equivocation (the same OpId sent with different payloads) cannot be resolved convergently in v0. Keep-first is order-dependent: replicas that received different payloads first end with the same frontier and version id but different State, which breaks the context-free rule above. Keep-first is therefore only a local measure, not a convergence guarantee. The offending peer is flagged and surfaced as a visible warning naming the peer ([D-008](Decisions#d-008-rejected-ops-are-surfaced-naming-the-peer)). Detection requires a content digest per op/version (3.1, 4.10); without one, a replica that never sees both payloads cannot detect equivocation at all. A convergent resolution is future work.
 - Note (code gap, not a contradiction): `Replica::receive` at `ca593fb` dedups by id without comparing payloads and does not check Lamport consistency; implementing the two rejects above is future work.
 - **[open question]** Authentication and authorization (who may send which ops, signed ops, per-path permissions) are out of scope for v0.
 
@@ -248,6 +249,7 @@ Inputs: §1–§3, [D-004](Decisions#d-004-user-facing-commits-a-commit-is-a-nam
 - **[escalation]** see E-1, E-2 in 4.9.
 
 ### 4.7 Testable properties
+Properties 1-10 assume no equivocation (4.5); with equivocating peers, v0 guarantees only same op-id set and frontier, not same State.
 1. **Sync reaches the join**: for random histories, after `sync(A,B)` both applied sets equal `V_A ∪ V_B` and both frontiers equal `max≺(F_A ∪ F_B)`.
 2. **Monotone, no loss**: every op in `V_A` before sync is in `V_A` after; every op in `V_B` is in `V_A` after a complete pull.
 3. **Idempotent**: `sync(A,B); sync(A,B)` = `sync(A,B)`; the second session applies zero new ops.
@@ -263,7 +265,7 @@ Inputs: §1–§3, [D-004](Decisions#d-004-user-facing-commits-a-commit-is-a-nam
 Start: `V_A = {a1,a2}` F `[(2,A)]`; `V_B = {a1,b1}` F `[(2,B)]`; `V_C = {a1,a2,c1}` F `[(3,C)]`.
 
 **Order 1: A↔B, then B↔C, then C↔A.**
-- A↔B, pull A←B: A sends `Have{[(2,A)], vv_hint=(2,0,0)}`. `(2,A) ∉ V_B`, so `K = ∅` and `Δ = [a1, b1]`; `a1` is a duplicate no-op at A. Pull B←A: `K = ∅`, `Δ = [a1, a2]`. Now `V_A = V_B = {a1,a2,b1}`, F `[(2,A),(2,B)]` (short id `aadfb58d`).
+- A↔B (the two halves run concurrently), pull A←B: A sends `Have{[(2,A)], vv_hint=(2,0,0)}`. `(2,A) ∉ V_B`, so `K = ∅` and `Δ = [a1, b1]`; `a1` is a duplicate no-op at A. Pull B←A: `K = ∅`, `Δ = [a1, a2]`. Now `V_A = V_B = {a1,a2,b1}`, F `[(2,A),(2,B)]` (short id `aadfb58d`).
 - B↔C, pull C←B: C's frontier `[(3,C)]` unknown to B, `K = ∅`, `Δ = [a1,a2,b1]` (a1, a2 redundant). Pull B←C (halves run sequentially): B sends `Have{[(2,A),(2,B)]}`; C now holds both, `K = {a1,a2,b1}`, `Δ = [c1]`. Both: `{a1,a2,b1,c1}`, F `[(2,B),(3,C)]`.
 - C↔A: pull A←C: `K = downclose({(2,A),(2,B)}) = {a1,a2,b1}`, `Δ = [c1]`. Pull C←A: `K = V_A`, `Δ = ∅`.
 
@@ -271,7 +273,7 @@ Start: `V_A = {a1,a2}` F `[(2,A)]`; `V_B = {a1,b1}` F `[(2,B)]`; `V_C = {a1,a2,c
 - B↔C: pull C←B: `K = ∅`, `Δ = [a1,b1]` → C `{a1,a2,b1,c1}`; pull B←C: B sends `Have{[(2,B)]}`; C now holds `b1`, `K = {a1,b1}`, `Δ = [a2, c1]`. (Had the halves run concurrently, C might not yet resolve `(2,B)`: `K = ∅`, `Δ = [a1,a2,c1]`, same result with one redundant op.) Both: `{a1,a2,b1,c1}`.
 - A↔C: pull A←C: `K = downclose({(2,A)}) = {a1,a2}`, `Δ = [b1, c1]`; pull C←A: `Δ = ∅`.
 
-**Result (both orders):** every replica holds `{a1,a2,b1,c1}`, frontier `[(2,B),(3,C)]`, VV `(2,2,3)`, projection `/q/f`, `/q/g`, no conflicts (3.6), version id `ac652fa3bae659478269f983eb34f25b5ba1b4f3d6e169d773147e4c4fea5003`, short id **`ac652fa3`** (encoding v0, 3.4; computed with the formula and cross-checked against the `GOLDEN_ONE` vector in `tests/checkpoint.rs`).
+**Result (both orders):** every replica holds `{a1,a2,b1,c1}`, frontier `[(2,B),(3,C)]`, VV `(2,2,3)`, projection `/q/f`, `/q/g`, no conflicts (3.6), version id `ac652fa3bae659478269f983eb34f25b5ba1b4f3d6e169d773147e4c4fea5003`, short id **`ac652fa3`** (encoding v0, 3.4; computed with a Python encoder of the formula; that encoder reproduces the `GOLDEN_ONE` vector from `tests/checkpoint.rs`).
 
 **Stale hint variant:** in Order 2, A sends `vv_hint = (1,0,0)` from an old session instead of `(2,0,0)`. B/C ignore it for exclusion; `K` comes from the frontier `[(2,A)]`, so `Δ` is unchanged. A deliberately *too high* hint `(2,2,3)` would, if trusted, make C send nothing and A would miss `b1`, `c1` — which is why 4.3 forbids hint-based exclusion.
 
