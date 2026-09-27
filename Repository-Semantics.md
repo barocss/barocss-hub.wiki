@@ -52,6 +52,17 @@ Invariants hold on every **converged state** (after applying any set of operatio
 - **[decision-proposal]** (#9) Suffix format: short id = `<counter>-<low 32 bits of replica, 8 hex>`, suffixed name `name~<short-id>`. Plain names of every collision-group winner are reserved first; each loser (ascending NodeId) tries `name~<short-id>`, then `name~<counter>-<full 32-hex replica>`, then that with `.1`, `.2`, ... until unused among its siblings; every assigned name is reserved before the next loser. Two losers sharing a short id therefore get distinct paths (test `issue10_losers_sharing_short_id_get_distinct_paths`).
 - **[decided]** (user decision 2026-09-26; [D-002](Decisions#d-002-suffix-instability-user-chosen-names-win); recorded by #10) **User-chosen names always win; suffix instability is accepted.** If a sibling (e.g. created later) takes a name equal to an existing `name~<short-id>`, that sibling gets the plain name and the suffixed node falls back to the long form, so its projected path changes. Names matching the suffix pattern are not rejected. Projection stays a pure function of the state, so this is deterministic on all replicas; it is a path change, not an identity change (paths are never identity, above). (Tests `suffix_never_collides_with_user_name`, `issue10_later_sibling_takes_suffixed_name`.)
 
+### 1.6 Ignore rules: `.hubignore` (#24)
+Ignore rules act only on the **working-directory scan** (record, status, checkout's safety checks). They never change ops, projection, versions or sync.
+- **Known technique:** a subset of gitignore semantics (git `gitignore(5)`): last matching pattern wins; a parent directory that is excluded cannot have children re-included; patterns with a leading or middle `/` are relative to the file's directory, others match at any level.
+- **Supported subset** (one file, `.hubignore` at the working-directory root): blank lines and `#` comments; trailing spaces trimmed; leading `\#` / `\!` escape; `!` negation; trailing `/` = directories only; leading or middle `/` = anchored (leading `/` dropped); `*` / `?` never match `/`; `**` as a whole segment = zero or more segments, trailing `/**` = everything inside but not the directory itself; `**` inside a segment = `*`. **Not supported:** `[...]` classes, other backslash escapes, escaped trailing spaces, nested `.hubignore` files, global/per-repo exclude files, case-insensitive matching. `.hub/` is always excluded before rules apply.
+- **[decision-proposal]** (#24) `.hubignore` is an ordinary tracked file: recorded and synced like any file, so all replicas ignore the same paths once they check out the same version.
+- **[decision-proposal]** (#24) **Once tracked, stays tracked.** A path in the checkout index is never classed as ignored: its edits and deletion are recorded; `hub status` lists it under "tracked but ignored". `hub rm` stops tracking it.
+- **record** never creates nodes for untracked ignored paths. **status** hides them; `status --ignored` lists the top-most ignored path of each ignored subtree. Ignored files are not hashed and untracked ignored directories are not descended (unless tracked paths lie under them).
+- **checkout** writes tracked files even if they match a rule. It never deletes or overwrites an **untracked ignored** path, **even with `--force`**: a target path occupied by one, or a forced removal that would delete one, is refused with the path named. A tracked directory removed by checkout keeps its ignored contents (non-recursive removal, warning "kept directory").
+- **Sync:** unaffected (§4 exchanges ops/blobs/checkpoints; rules are not consulted).
+- Code: `hub-cli` `ignore.rs`, `wd::scan_all`, `wd::plan` (`PlanOpts::ignored`); tests `crates/hub-cli/tests/ignore.rs`, `ignore_prop.rs`, unit tests in `ignore.rs`.
+
 ## 2 Operation model
 Inputs: §1, Discussion #6 (research #2). Labels as above.
 
@@ -381,6 +392,8 @@ Decided (user, 2026-09-27; #20):
 Open:
 - **[escalation] E-12** (#20): reviving a deleted ancestor under [D-014](Decisions#d-014-edit-vs-delete-edit-revives) also revives its other children (§2.3).
 
+Ignore rules (§1.6, #24) do not affect sync: they apply only to the working-directory scan.
+
 ### 4.10 Out of scope for v0 (open questions for later sections)
 - **[open question]** Wire format and canonical op encoding; per-version integrity digest (3.1).
 - **[open question]** Transport (HTTP, git remote helper, p2p), discovery, concurrency of sessions.
@@ -415,6 +428,8 @@ Open:
 - Consistency: stamps use the same (Counter, ReplicaId) tie-break as the op order `<` (2.1); ref values are frontiers, so D-005 short ids and version ids (3.4) apply unchanged; equivocation caveats of 4.5 apply to targets (a target frontier names the same ids everywhere, but with an equivocating peer not necessarily the same State).
 
 ## Appendix A On-disk format v0 (#23)
+`.hubignore` (#24) lives in the working directory, not `.hub/`: it is a tracked file, not part of the on-disk format; see §1.6.
+
 **[decision-proposal]** throughout (format v0 is not yet a user decision). This describes `.hub/` as `hub-cli` writes it on develop after #23. Code references: `store.rs`, `blobs.rs`, `wd.rs`, `sync.rs`, `lib.rs` (`Repo::init`, `Repo::open_dir_with`).
 
 **Common framing (logs).** UTF-8 text: one header line, then one record per line, `<body>\t<crc>\n`, where `crc` = first 8 lowercase hex digits of SHA-256(body). A body never contains a tab or newline. Strings are tokens `s<bytes>` with `%`, bytes <= 0x20 and 0x7f percent-escaped (`s` alone = empty). Ids: `<counter>.<replica, 32 lowercase hex>`; id lists are comma-joined or `-`. Blob ids are 64 **lowercase** hex digits; uppercase is rejected as corrupt (canonical form, one spelling per blob, #23).
