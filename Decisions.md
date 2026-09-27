@@ -112,3 +112,21 @@ Format: D-NNN title / context / decision / evidence / date.
 - **Context:** #21. Two replicas share an id (for example a copied `.hub/`).
 - **Decision:** Stop syncing with that replica and tell the user to give it a new replica id. Don't keep accepting its ops.
 - **Decided by:** human (2026-09-27), in the Hub Planner session.
+
+## D-023 Reviving a file inside a deleted folder revives the whole folder
+- **Context:** E-12, following [D-014](#d-014-edit-vs-delete-edit-revives). A concurrent edit revives a file whose parent folder was deleted.
+- **Decision:** The whole folder is revived (its other children return too), and a conflict is recorded. This matches the current behavior.
+- **Decided by:** human (2026-09-27), in the Hub Planner session.
+
+## D-024 `hub reid` scope: before recording only
+- **Context:** #22. Fixing a copied repo that shares a replica id.
+- **Decision:** `hub reid` fixes a copied repo only before it has recorded under the shared id. The docs say "reid before recording". There is no re-author tool in v0.
+- **Decided by:** human (2026-09-27), in the Hub Planner session.
+
+## D-025 Successful reid clears DuplicateReplica warnings
+- **Context:** #22, [D-022](#d-022-duplicatereplica-stops-sync-with-that-replica).
+- **Decision:** A successful reid automatically clears that repo's saved DuplicateReplica warnings. It's implemented behind `sync::REID_CLEARS_DUPLICATE_WARNINGS = true`.
+- **Decided by:** human (2026-09-27), in the Hub Planner session.
+
+## Roadmap note (2026-09-27, human-approved)
+After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file changes → auto-record → auto-sync with configured local peers. It comes before network sync and refs.
