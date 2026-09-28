@@ -1,6 +1,43 @@
 # Performance
 
-Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`). No optimization was done. The targets are the Planner defaults from #27 and the user has not confirmed them yet.
+Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+
+## After #28: O(n^2) evaluate/replay removed (2026-09-28)
+Algorithm change only; observable semantics unchanged (equivalence proptest against the pre-#28 oracle, 1024 cases; golden vectors unchanged) and no on-disk format change. Same machine, release, `caffeinate -i`, per-command timeout 600 s. "Before" is develop 19d198f rerun in the same session (RSS reads higher than in the #27 table below; same binary, so the difference is run-to-run and memory-pressure noise).
+
+What changed (`hub-core`):
+- `tree::Causality`: per-op version vectors (pointwise max over deps, exact for any op set). A VV answer "a is before b" is trusted only for replicas whose own chain (§2.6 #7) holds, checked while building; for a replica that violates it, an exact pruned walk of the deps DAG is used. Replaces the materialized `causal_past` in `evaluate` and in the D-014 view refresh.
+- `evaluate` no longer clones the whole state before every Move/Delete: the pre-delete parent is read during the fold, and the `Revived` ancestry check runs in a second fold only when a concurrent delete/move pair exists.
+- `Replica::receive_all`: the view is refreshed once per batch (open replay, record, sync persist), and pending ops use a ready index instead of a scan per op (also in `SyncReplica`).
+
+Wall s / peak RSS MB:
+
+| command | 1k before | 1k after | 3k before | 3k after | 10k before | 10k after | 10k speedup / RSS |
+|---|---|---|---|---|---|---|---|
+| first record | 21.8 / 132 | 24.0 / 12 | 66.5 / 1137 | 70.1 / 35 | 250.9 / 5942 | 215.8 / 106 | fsync-bound |
+| status (clean) | 0.14 / 135 | 0.04 / 12 | 1.30 / 1144 | 0.11 / 30 | **19.4 / 8281** | **0.26 / 98** | **75x / 84x** |
+| status (1 edit) | 0.14 / 135 | 0.03 / 11 | 1.30 / 1145 | 0.06 / 30 | 19.0 / 10359 | 0.20 / 96 | 97x / 108x |
+| record (1 edit) | 0.18 / 135 | 0.07 / 13 | 1.35 / 1147 | 0.12 / 35 | 18.8 / 10772 | 0.29 / 116 | 66x / 93x |
+| log | 0.06 / 8 | 0.02 / 8 | 0.42 / 18 | 0.03 / 19 | 6.2 / 60 | 0.11 / 62 | 56x |
+| sync into empty repo | 19.2 / 20 | 22.6 / 19 | 72.9 / 51 | 68.9 / 51 | 252.4 / 165 | 217.5 / 141 | fsync-bound |
+| checkout into empty dir | 5.7 / 135 | 6.3 / 14 | 19.2 / 1145 | 18.3 / 35 | 88.0 / 8851 | 72.5 / 103 | fsync-bound, RSS 86x |
+
+Scaling of `status (clean)` after #28: 0.04 → 0.11 → 0.26 s for 1k → 3k → 10k files (x3 and x3.3 files give x2.8 and x2.4 time): about linear. Before it was x9.3 and x15 (quadratic).
+
+Ops axis (5k files, 256 B):
+
+| command | 10,050 ops before | 10,050 ops after | 100,051 ops after |
+|---|---|---|---|
+| status (clean) | 3.98 / 3152 | 0.13 / 45 | **0.83 / 354** |
+| status (1 edit) | 3.99 / 3152 | 0.08 / 41 | 0.84 / 353 |
+| record (1 edit) | 4.09 / 3156 | 0.16 / 53 | 0.72 / 323 |
+| log | 1.32 / 28 | 0.06 / 29 | 2.76 / 248 |
+| sync into empty repo | 120.0 / 71 | 122.2 / 69 | **TIMEOUT > 600 s** (fsync-bound) |
+| checkout into empty dir | 31.5 / 3153 | 32.3 / 46 | 31.9 / 338 (of the partial clone; not meaningful) |
+
+The 100k-op log was built in 509 s (18 record rounds of 5k edits, slowest round 29 s; before #28 one such round took ~4-6 min at ~60k ops). 1M ops not run.
+
+**Now dominant: bottleneck #2 (one `F_FULLFSYNC` per blob and per op).** First record, sync and checkout did not change (they were fsync-bound already; only their RSS dropped); sync of 100k ops times out. Not fixed here (separate Issue). Remaining CPU note: `evaluate`'s `Revived` pass still pairs each winning delete with each applied move (O(deletes x moves) cheap VV tests), and `log` at 100k ops (2.8 s) still replays; snapshots (1c) are separate.
 
 ## Machine
 MacBook Pro `Mac15,11`, Apple M3 Max, 14 cores, 36 GB RAM, internal SSD (Apple Fabric), macOS 15.6.1, APFS, rustc 1.87.0, release build. Runs used `caffeinate -i`. Other factory sessions were active, so expect some I/O contention. The status-at-10k profile ran at the same time as a sync (under a shared lock).
@@ -23,11 +60,11 @@ MacBook Pro `Mac15,11`, Apple M3 Max, 14 cores, 36 GB RAM, internal SSD (Apple F
 
 Ops axis (5k files, 256 B each, edits that dedup the blobs so only the op log grows):
 
-| command | 10,050 ops | ~55-65k ops | 100k ops | 1M ops |
+| command | 10,050 ops | ~55-65k ops (`~` partial) | 100k ops | 1M ops |
 |---|---|---|---|---|
 | status (clean) | 5.5 / 1868 | - | not reached | not run |
 | status (1 edit) | 4.8 / 2816 | - | | |
-| record (1 edit) | 4.7 / 3156 | one 5k-edit record round took about 4-6 min (from `ps` etime; partial) | **not reached**: axis stopped | extrapolated unusable |
+| record (1 edit) | 4.7 / 3156 | ~ one 5k-edit record round took about 4-6 min (from `ps` etime; partial observation) | **not reached**: axis stopped | extrapolated unusable |
 | log | 1.6 / 29 | | | |
 | sync into empty repo | 110.1 / 65 | | | |
 | checkout into empty dir | 41.6 / 1941 | | | |
@@ -49,7 +86,7 @@ Blobs (reduced to 150 MB, see scope cuts):
 
 Whole blobs are held in memory. RSS is about 1x the blob size for record and checkout, and about 3x for sync. Extrapolating, a single 1 GB file would need about 1 GB of RSS for record and about 3 GB for sync, with a wall time of about 6-12 s.
 
-Watch idle (`--poll 100`, 30 s, 1k files): **9.9 % of one core**, 9.9 ms CPU per poll, RSS 29 MB. The poll walk is O(files). 10k files would be roughly 100 % of a core, but that was not run.
+Watch idle (`--poll 100`, 30 s, 1k files): **9.9 % of one core**, 9.9 ms CPU per poll, RSS 29 MB. The poll walk is O(files). 10k files would be roughly 100 % of a core (extrapolated; not run).
 
 Scenario runner (100-file base, 2 offline record rounds per replica, then sync passes until heads agree):
 
@@ -68,11 +105,12 @@ Once the bottlenecks were clear, the runs were cut to fit the time budget. The o
 
 ## Profiles (macOS `sample`, release binary)
 - **first record, 1k files**: 70 % of samples are in `fcntl` (`F_FULLFSYNC` from `File::sync_all`) inside `Blobs::put`, which does a temp-file fsync plus a directory fsync per blob. Most of the rest is `open` and `rename`. `sync` and `checkout` show the same pattern: `Blobs::put`, `sync::persist` and `wd::apply` spend 60-70 % of their time in `fcntl`. There is also one `append_record` fsync per op.
-- **status, 10k files**: `Replica::receive` self time is about 60 % and `causal_past` about 30 %, with BTree inserts and malloc making up the rest. This is the open-time replay.
+- **status, 10k files**: `Replica::receive` self time is about 60 % and `causal_past` about 30 %, with BTree inserts and malloc making up the rest (profile taken while a sync held the shared lock).
+- **status, 3k files (#27 Review rerun)**: `causal_past` is about 45-50 % of samples and is reached from **`tree::evaluate`** (the conflict derivation that status, record and sync run on every call), not only from `refresh_view`; `Replica::receive` is about 15 % (per-op `refresh_view`, whose fast-path check is itself an O(n) log scan).
 
 ## Bottlenecks, ranked
 
-1. **Open-time replay is O(n^2) in time and memory** (`hub-core` `Replica::receive`, `tree.rs` 743). Every command replays the whole op log op by op. For each received op, `receive` scans `pending` linearly and calls `refresh_view`. `refresh_view` scans the whole log, and when any SetContent targets a non-live node (true in the bench) it rebuilds `causal_past`. That map holds a materialized transitive predecessor set per op, which is O(n^2) memory (4-6 GB at 20k ops). This is why status and record take 20 s at 10k files, and why 100k files and 1M ops are unreachable.
+1. **Evaluate and open-time replay are O(n^2) in time and memory** (**fixed by #28**, see above). The primary O(n^2) memory source is **`tree::evaluate`'s `causal_past`** (the conflict derivation run by status, record and sync): it materializes a transitive predecessor set per op, Σ i = n^2/2 entries on a linear history (4-6 GB at 20k ops). Secondly, open replays the whole op log op by op (`Replica::receive`), calling `refresh_view` after every op; its fast-path check scans the whole log (O(n) per op), and it rebuilds `causal_past` too when some SetContent targets a non-live node. The pending scan was cheap during in-order replay. This is why status and record took 20 s at 10k files, and why 100k files and 1M ops were unreachable.
    Fixes: (a) batch `receive` so that it integrates everything and refreshes the view once per command; (b) replace the materialized `causal_past` with version vectors or Lamport and replica frontiers for concurrency tests, or compute it only for the ops that D-014 revive needs; (c) persist a snapshot or checkpointed projected state plus an index so that open does not replay history. Estimated impact: (a)+(b) take status at 10k from 20 s to under 1 s and memory from GB to tens of MB; (c) makes open O(recent ops).
 2. **One durable `F_FULLFSYNC` per blob and per op** (`blobs.rs` put: file plus directory fsync; `store.rs` `append_record`; `wd.rs` apply). The cost is about 10 ms per file, so first record, sync and checkout run at about 45 files/s, which is 250 s for 10k files and an estimated 40 min for 100k. Fix: group commit. Write all blobs and ops of a command, then fsync once (one blob-dir fsync and one log fsync per command), or use packfiles. The crash-safety invariants stay intact if the log fsync still comes after the blob fsyncs. Estimated impact: 10-100x on record, sync and checkout of many files.
 3. **The watch poll walks the whole tree** (`watch.rs` `fingerprint`), which costs 10 % of a core at 1k files and grows linearly. Fixes: FSEvents or inotify (the `notify` crate, already weighed in the #25 module doc) with the poll kept as a fallback, and/or a longer default poll. Estimated impact: idle CPU close to 0.
