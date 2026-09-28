@@ -1,0 +1,83 @@
+# Performance
+
+Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`). No optimization was done. The targets are the Planner defaults from #27 and the user has not confirmed them yet.
+
+## Machine
+MacBook Pro `Mac15,11`, Apple M3 Max, 14 cores, 36 GB RAM, internal SSD (Apple Fabric), macOS 15.6.1, APFS, rustc 1.87.0, release build. Runs used `caffeinate -i`. Other factory sessions were active, so expect some I/O contention. The status-at-10k profile ran at the same time as a sync (under a shared lock).
+
+## Targets (Planner default)
+100k files, 10 GB, single files up to 1 GB; 1M ops; 100 replicas and 20 concurrent editors; `status` and `record` <= 1 s; sync after a week offline <= 1 min.
+
+## Results (wall time s / peak RSS MB)
+
+| command | 1k files (~2k ops) | 10k files (~20k ops) | 100k files | target | pass |
+|---|---|---|---|---|---|
+| init | 0.34 / 2 | 0.06 / 2 | 0.12 / 2 | - | ok |
+| first record | 22.6 / 132 | 253.7 / 3825 | **TIMEOUT >300 s** | - | FAIL |
+| status (clean) | 0.16 / 134 | **20.1 / 4187** | not run | <= 1 s | 1k ok, 10k FAIL |
+| status (1 edit) | 0.14 / 134 | **19.8 / 6048** | not run | <= 1 s | 10k FAIL |
+| record (1 edit) | 0.19 / 135 | **20.1 / 6280** | not run | <= 1 s | 10k FAIL |
+| log | 0.06 / 7 | 6.4 / 57 | not run | - | 10k slow |
+| sync into empty repo | 22.4 / 17 | 246.0 / 162 | not run | - | FAIL |
+| checkout into empty dir | 6.5 / 135 | 80.6 / 3796 | not run | - | FAIL |
+
+Ops axis (5k files, 256 B each, edits that dedup the blobs so only the op log grows):
+
+| command | 10,050 ops | ~55-65k ops | 100k ops | 1M ops |
+|---|---|---|---|---|
+| status (clean) | 5.5 / 1868 | - | not reached | not run |
+| status (1 edit) | 4.8 / 2816 | - | | |
+| record (1 edit) | 4.7 / 3156 | one 5k-edit record round took about 4-6 min (from `ps` etime; partial) | **not reached**: axis stopped | extrapolated unusable |
+| log | 1.6 / 29 | | | |
+| sync into empty repo | 110.1 / 65 | | | |
+| checkout into empty dir | 41.6 / 1941 | | | |
+
+Sync of a delta (A and B share a 1k-file base, B makes K ops offline):
+
+| K | sync | checkout after | target |
+|---|---|---|---|
+| 10 | 0.39 / 16 | 0.27 / 136 | ok |
+| 1,000 | 5.96 / 22 | 7.46 / 293 | ok (<= 60 s) |
+| 100,000 | not run (extrapolated: >= 100k fsyncs, about 10 min, plus O(n^2) replay) | | FAIL (extrapolated) |
+
+Blobs (reduced to 150 MB, see scope cuts):
+
+| shape | record | status | sync into empty | checkout |
+|---|---|---|---|---|
+| 1 x 150 MB | 0.92 / 152 | 0.37 / 152 | 1.87 / 452 | 0.50 / 152 |
+| 150 x 1 MB | 3.66 / 18 | 0.02 / 6 | 5.33 / 447 | 1.55 / 157 |
+
+Whole blobs are held in memory. RSS is about 1x the blob size for record and checkout, and about 3x for sync. Extrapolating, a single 1 GB file would need about 1 GB of RSS for record and about 3 GB for sync, with a wall time of about 6-12 s.
+
+Watch idle (`--poll 100`, 30 s, 1k files): **9.9 % of one core**, 9.9 ms CPU per poll, RSS 29 MB. The poll walk is O(files). 10k files would be roughly 100 % of a core, but that was not run.
+
+Scenario runner (100-file base, 2 offline record rounds per replica, then sync passes until heads agree):
+
+| run | passes | syncs | total sync | slowest sync | converged (head + tree) |
+|---|---|---|---|---|---|
+| R=2 ring | 1 | 2 | 0.75 s | 0.57 s | yes |
+| R=2 star | 1 | 1 | 0.66 s | 0.59 s | yes |
+| R=10 ring | 2 | 20 | 30.9 s | 2.71 s | yes (with conflicts) |
+| R=10 star | 2 | 18 | 28.4 s | 2.64 s | yes (with conflicts) |
+| R=50 | not run | | | | extrapolated from the 10k-file results |
+
+Every run that was executed converged: the head ids matched and the checked-out tree hashes were identical.
+
+## Scope cuts (user decision on 2026-09-28, relayed by the Mentor)
+Once the bottlenecks were clear, the runs were cut to fit the time budget. The ops axis stopped during the 100k build (the run was killed while building) and 1M was not run. 100k files stopped at the record TIMEOUT. The delta runs used a 1k-file base and K <= 1000. Blobs were reduced to 150 MB instead of 1 GB. Watch was sampled for 30 s at 1k files only. Scenarios ran R = 2 and 10 only.
+
+## Profiles (macOS `sample`, release binary)
+- **first record, 1k files**: 70 % of samples are in `fcntl` (`F_FULLFSYNC` from `File::sync_all`) inside `Blobs::put`, which does a temp-file fsync plus a directory fsync per blob. Most of the rest is `open` and `rename`. `sync` and `checkout` show the same pattern: `Blobs::put`, `sync::persist` and `wd::apply` spend 60-70 % of their time in `fcntl`. There is also one `append_record` fsync per op.
+- **status, 10k files**: `Replica::receive` self time is about 60 % and `causal_past` about 30 %, with BTree inserts and malloc making up the rest. This is the open-time replay.
+
+## Bottlenecks, ranked
+
+1. **Open-time replay is O(n^2) in time and memory** (`hub-core` `Replica::receive`, `tree.rs` 743). Every command replays the whole op log op by op. For each received op, `receive` scans `pending` linearly and calls `refresh_view`. `refresh_view` scans the whole log, and when any SetContent targets a non-live node (true in the bench) it rebuilds `causal_past`. That map holds a materialized transitive predecessor set per op, which is O(n^2) memory (4-6 GB at 20k ops). This is why status and record take 20 s at 10k files, and why 100k files and 1M ops are unreachable.
+   Fixes: (a) batch `receive` so that it integrates everything and refreshes the view once per command; (b) replace the materialized `causal_past` with version vectors or Lamport and replica frontiers for concurrency tests, or compute it only for the ops that D-014 revive needs; (c) persist a snapshot or checkpointed projected state plus an index so that open does not replay history. Estimated impact: (a)+(b) take status at 10k from 20 s to under 1 s and memory from GB to tens of MB; (c) makes open O(recent ops).
+2. **One durable `F_FULLFSYNC` per blob and per op** (`blobs.rs` put: file plus directory fsync; `store.rs` `append_record`; `wd.rs` apply). The cost is about 10 ms per file, so first record, sync and checkout run at about 45 files/s, which is 250 s for 10k files and an estimated 40 min for 100k. Fix: group commit. Write all blobs and ops of a command, then fsync once (one blob-dir fsync and one log fsync per command), or use packfiles. The crash-safety invariants stay intact if the log fsync still comes after the blob fsyncs. Estimated impact: 10-100x on record, sync and checkout of many files.
+3. **The watch poll walks the whole tree** (`watch.rs` `fingerprint`), which costs 10 % of a core at 1k files and grows linearly. Fixes: FSEvents or inotify (the `notify` crate, already weighed in the #25 module doc) with the poll kept as a fallback, and/or a longer default poll. Estimated impact: idle CPU close to 0.
+4. **Whole-blob in-memory handling in sync** (RSS about 3x the blob size). Fix: stream blobs (copy file to file with a hashing reader). This matters for the 1 GB single-file target.
+5. **`log` replays too** (6.4 s at 10k files). It only needs checkpoints, and would be fixed together with 1(c).
+
+## Rerun
+See `crates/hub-bench/README.md` on the branch: `cargo build --release`, then for example `caffeinate -i timeout -s KILL 1500 target/release/hub-bench files --root <dir> --n 1000,10000 --timeout 600`. The cases are `files`, `ops`, `delta`, `blobs`, `watch` and `scenario`. The bench is a separate binary with `test = false`, so it never runs under `cargo test`.
