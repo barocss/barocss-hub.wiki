@@ -130,3 +130,18 @@ Format: D-NNN title / context / decision / evidence / date.
 
 ## Roadmap note (2026-09-27, human-approved)
 After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file changes → auto-record → auto-sync with configured local peers. It comes before network sync and refs.
+
+## D-026 Performance targets
+- **Context:** Scale work (#27, [[Performance]]).
+- **Decision:** Per repo: 100k files, 10 GB total, files up to 1 GB, 1M ops. 100 replicas, 20 concurrent editors. `hub status` / `hub record` ≤ 1 s. Sync after 1 week offline ≤ 1 min.
+- **Decided by:** human (2026-09-28), in the Hub Compute session.
+
+## D-027 Spec-side functions may be reimplemented for performance
+- **Context:** #28. `evaluate` and `causal_past` in hub-core are O(n²).
+- **Decision:** They may be reimplemented for performance, provided observable semantics are unchanged. The old implementation is kept as a test-only oracle with an equivalence proptest.
+- **Decided by:** human (2026-09-28), in the Hub Compute session.
+
+## D-028 develop is not backed up between releases
+- **Context:** develop exists only locally. Should it be pushed as a backup before core changes?
+- **Decision:** No. develop is not backed up or pushed between releases; the user accepts the local-loss risk. Pushes happen only at release.
+- **Decided by:** human (2026-09-28), in the Hub Planner session.
