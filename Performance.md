@@ -1,6 +1,26 @@
 # Performance
 
-Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below), then **bottleneck #2 fixed** by Issue #29 (commit da03f14 on `hub/issue-29`; see "After #29" below). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+
+## After #29: group-commit durability (2026-09-29)
+One barrier per batch instead of one `F_FULLFSYNC` per blob, file and op; same durability contract ([[Repository-Semantics]] Appendix A.1). No on-disk format change. Same machine, release, `caffeinate -i`, per-command timeout 600 s. "Before" is develop fd8138f (#28 merged) rerun in the same session. "After" is `hub/issue-29` da03f14. Wall time in seconds.
+
+| Case | Before | After | Speedup |
+|---|---|---|---|
+| 1k files: first record | 22.81 | 0.40 | 57x |
+| 1k files: sync into empty repo | 23.37 | 0.40 | 58x |
+| 1k files: checkout into empty dir | 6.32 | 0.35 | 18x |
+| 10k files: first record | 222.68 | 3.71 | 60x |
+| 10k files: sync into empty repo | 228.05 | 3.54 | 64x |
+| 10k files: checkout into empty dir | 64.61 | 3.07 | 21x |
+| 100k ops: sync into empty repo | 595.65 (just under the 600 s cap) | **5.21** | 114x |
+| 100k ops: checkout into empty dir | 31.56 | 1.95 | 16x |
+| 100k ops: bench build (5k files, then records) | 644 | 27 | 24x |
+
+- **D-026 "sync after 1 week offline <= 1 min"**: 100k-op sync into an empty repo is 5.2 s, so it now meets the target at this size. 1M ops was not run.
+- status/record at 100k ops read 0.9 s before and 1.1-1.2 s after. #29 does not touch those paths (no fsync on status), so this is run-to-run noise or replay cost, and it sits at the edge of the 1 s target. Bottleneck #1(c) (snapshot) is the remaining lever.
+- Peak RSS is unchanged except 100k-op sync (604 → 580 MB).
+- Linux has not been measured: per-file `fsync` there already includes a cache flush, so the gain will be smaller.
 
 ## After #28: O(n^2) evaluate/replay removed (2026-09-28)
 Algorithm change only; observable semantics unchanged (equivalence proptest against the pre-#28 oracle, 1024 cases; golden vectors unchanged) and no on-disk format change. Same machine, release, `caffeinate -i`, per-command timeout 600 s. "Before" is develop 19d198f rerun in the same session (RSS reads higher than in the #27 table below; same binary, so the difference is run-to-run and memory-pressure noise).
@@ -112,7 +132,7 @@ Once the bottlenecks were clear, the runs were cut to fit the time budget. The o
 
 1. **Evaluate and open-time replay are O(n^2) in time and memory** (**fixed by #28**, see above). The primary O(n^2) memory source is **`tree::evaluate`'s `causal_past`** (the conflict derivation run by status, record and sync): it materializes a transitive predecessor set per op, Σ i = n^2/2 entries on a linear history (4-6 GB at 20k ops). Secondly, open replays the whole op log op by op (`Replica::receive`), calling `refresh_view` after every op; its fast-path check scans the whole log (O(n) per op), and it rebuilds `causal_past` too when some SetContent targets a non-live node. The pending scan was cheap during in-order replay. This is why status and record took 20 s at 10k files, and why 100k files and 1M ops were unreachable.
    Fixes: (a) batch `receive` so that it integrates everything and refreshes the view once per command; (b) replace the materialized `causal_past` with version vectors or Lamport and replica frontiers for concurrency tests, or compute it only for the ops that D-014 revive needs; (c) persist a snapshot or checkpointed projected state plus an index so that open does not replay history. Estimated impact: (a)+(b) take status at 10k from 20 s to under 1 s and memory from GB to tens of MB; (c) makes open O(recent ops).
-2. **One durable `F_FULLFSYNC` per blob and per op** (`blobs.rs` put: file plus directory fsync; `store.rs` `append_record`; `wd.rs` apply). The cost is about 10 ms per file, so first record, sync and checkout run at about 45 files/s, which is 250 s for 10k files and an estimated 40 min for 100k. Fix: group commit. Write all blobs and ops of a command, then fsync once (one blob-dir fsync and one log fsync per command), or use packfiles. The crash-safety invariants stay intact if the log fsync still comes after the blob fsyncs. Estimated impact: 10-100x on record, sync and checkout of many files.
+2. **One durable `F_FULLFSYNC` per blob and per op** (**fixed by #29**, see above) (`blobs.rs` put: file plus directory fsync; `store.rs` `append_record`; `wd.rs` apply). The cost is about 10 ms per file, so first record, sync and checkout run at about 45 files/s, which is 250 s for 10k files and an estimated 40 min for 100k. Fix: group commit. Write all blobs and ops of a command, then fsync once (one blob-dir fsync and one log fsync per command), or use packfiles. The crash-safety invariants stay intact if the log fsync still comes after the blob fsyncs. Estimated impact: 10-100x on record, sync and checkout of many files.
 3. **The watch poll walks the whole tree** (`watch.rs` `fingerprint`), which costs 10 % of a core at 1k files and grows linearly. Fixes: FSEvents or inotify (the `notify` crate, already weighed in the #25 module doc) with the poll kept as a fallback, and/or a longer default poll. Estimated impact: idle CPU close to 0.
 4. **Whole-blob in-memory handling in sync** (RSS about 3x the blob size). Fix: stream blobs (copy file to file with a hashing reader). This matters for the 1 GB single-file target.
 5. **`log` replays too** (6.4 s at 10k files). It only needs checkpoints, and would be fixed together with 1(c).
