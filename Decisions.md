@@ -169,3 +169,19 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Decision:** One standard package-manager command per OS (brew on macOS, apt/deb on Linux, winget on Windows), plus prebuilt binaries and a one-line install script. Users don't need a Rust toolchain. The exact channel list and the timing per stage go in the alpha plan.
 - **Open:** the binary name (`hub` collides with GitHub's legacy hub CLI).
 - **Decided by:** human (2026-09-29), in the Hub Planner session.
+
+## D-033 Name: `barocss-hub`
+- **Context:** `hub` collides with GitHub's legacy hub CLI (open item from [D-032](#d-032-installation-as-easy-as-gits)).
+- **Decision:** The product, package and binary name is `barocss-hub`. That applies to the crate, Homebrew, winget, apt and the CLI command, replacing `hub`.
+- **Decided by:** human (2026-09-29), in the Hub Planner session.
+
+## D-034 Alpha includes a VS Code extension MVP
+- **Context:** Alpha scope.
+- **Decision:** The alpha includes a VS Code extension MVP:
+  - a status bar (synced, behind, conflicts)
+  - a conflict list with a diff of the losing side
+  - checkpoints in the Timeline
+  - watch start/stop
+  - a notice when an incoming change hits a file with unsaved edits
+- **Prerequisites (editor core, before the extension):** built-in ignore defaults for editor temp files; save-pattern tests for vim, VS Code and JetBrains; `--json` output.
+- **Decided by:** human (2026-09-29), in the Hub Planner session.
