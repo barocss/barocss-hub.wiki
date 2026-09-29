@@ -1,6 +1,38 @@
 # Performance
 
-Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below), then **bottleneck #2 fixed** by Issue #29 (commit da03f14 on `hub/issue-29`; see "After #29" below), then **1M ops measured** by Issue #30 (see "Issue #30" below), then **checkpoint decode and short-id index fixed** by Issue #31 (see "Issue #31" below), then **per-command overhead cut** by Issue #32 (see "Issue #32" below), then **on-disk format v1 (snapshots + batch commit records)** by Issue #33 (see "Issue #33" below; D-026 status/record <= 1 s at 1M ops now met). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below), then **bottleneck #2 fixed** by Issue #29 (commit da03f14 on `hub/issue-29`; see "After #29" below), then **1M ops measured** by Issue #30 (see "Issue #30" below), then **checkpoint decode and short-id index fixed** by Issue #31 (see "Issue #31" below), then **per-command overhead cut** by Issue #32 (see "Issue #32" below), then **on-disk format v1 (snapshots + batch commit records)** by Issue #33 (see "Issue #33" below; D-026 status/record <= 1 s at 1M ops now met), then **sync blob transfer** by Issue #34 (see "Issue #34" below; D-030 100-replica run still partial, bound by per-file creation; pack format deferred by user decision). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+
+## Issue #34: sync blob transfer, D-030 100 replicas (2026-09-29)
+
+Branch `hub/issue-34` (base develop 2c7dd10). Spec: Repository-Semantics A.2.8. Release, `caffeinate -i`, every run capped with `timeout -s KILL`. Data: `hub-bench d030` (new case): a 1000-file base, R replicas copied with `cp -R` + `hub reid`, each records 10 rounds of 100 unique-content edits (1000 SetContent ops and 1000 unique blobs per replica; R=100 gives 102,010 ops and ~100k blobs). Star = replica k syncs with replica 0, k = 1..R-1, repeated until heads agree; ring = replica i syncs with i+1.
+
+**Profile before (develop 2c7dd10, star R=50, sync k~22, `sample` 6 s):** `rename(2)` 512 samples (~62 %), `F_FULLFSYNC` 139, `open` 67, `write` 38, `fsync` 18, SHA-256 10. `load` also read and hashed every blob of both repos on every sync (RSS grew 31 -> 357 MB over k = 1..49). The peers genuinely lack the blobs they receive in a star (the delta never re-sent held blobs in this workload), so "send only missing" alone does not cut the star's volume; it does cut all-already-held and overlap cases to 0 bytes (tests).
+
+**Per-file cost on this Mac (APFS, python microbench, 20k files):** rename 178-187 µs flat vs 167-183 µs with `ab/` fan-out; 120-134 µs at 200-2000 files; create 137 µs; `link` 342 µs. Flat-dir size is **not** the cost, so no fan-out (A.2.8). The per-file creation cost is.
+
+**Fix (A.2.8):** only lacking blobs travel (`NeedBlobs` step); held blobs are never read; received blobs are written directly to their final names (no temp, no rename), one directory flush + one barrier per receiving side.
+
+**Per-sync wall s (peak RSS MB), star, pass 1:**
+
+| k | before, R=50 | after, R=50 | after, R=100 | after, ring R=100 |
+|---|---|---|---|---|
+| 1 | 1.01 (31) | 0.54 (29) | 0.66 (33) | 0.60 (31) |
+| 10 | 3.76 (92) | 2.33 (96) | 2.34 (99) | 2.40 (92) |
+| 20 | 7.28 (167) | 4.33 (164) | 4.14 (173) | 4.12 (165) |
+| 30 | 10.80 (234) | 7.08 (241) | 6.47 (253) | 6.62 (233) |
+| 40 | 19.00 (307) | 8.99 (274) | 8.34 (308) | 8.47 (303) |
+| 49/50 | 21.94 (357) | 11.05 (351) | 11.68 (380) | 16.98 (332) |
+| 60 | - | - | 17.71 (438) | 17.90 (436) |
+| 70 | - | - | 23.77 (444) | killed at cap |
+| 80 | - | - | 24.82 (453) | - |
+| 90 | - | - | 29.94 (584) | - |
+| 99 | - | - | 31.75 (642) | - |
+| pass 1 total | 550.9 | 295.6 | 1410.3 | - |
+
+- **R=50 star (after): converged** in 2 passes, 98 syncs, 608 s (pass 2 286.8 s, slowest sync 14.7 s), head 81c51e35, 52,010 ops, same head and identical checked-out trees on all 50. Status at replica 0 0.29 s / 179 MB, record 10 edits 0.52 s. Before #34 pass 1 alone was 551 s.
+- **R=100 star: partial.** Build 213 s; pass 1 1410 s; killed at the 2400 s cap during pass 2, after 28 pass-2 syncs (r001..r028; r099, the last of pass 1, already had everything). At the cap, 30/100 replicas (0, 1..28, 99) had replica 0's head 1491bce0 (102,010 ops, 100 replica ids) and the 29 checked-out trees were identical. A pass-2 sync of one more replica (r050, 49,000 ops + 49,000 blobs) took 15.0 s / 636 MB. At replica 0 (102k ops): status 0.33-0.35 s / ~390-400 MB, log 0.07 s / 261 MB, record 1 edit 0.15 s / 271 MB.
+- **R=100 ring: partial.** Build 273 s, killed at the 900 s cap in pass 1 at k~69; per-sync times track the star's.
+- **Bottleneck now: per-file creation.** After the fix, `sample` of a star sync: `open` 2667 samples (the direct create is the bulk; the sender's verified read and the receiver's existence probe are the rest), `fsync` 658, `write` 479, `close` 227; nothing else above 20. Full replication of R replicas × ~1000 blobs each writes ~R² × 1000 blob files (~10M at R=100, ~200 µs each), i.e. ~2000 s per topology on this machine; star pass 1 alone writes R²/2 × 1000. Deleting the R=100 star data (~3M files) took 17.7 min with `rm -rf`. The remedy is a pack format (many blobs per file per sync); **deferred by user decision (#34)**. Sync RSS grows ~6 MB per 1000 ops (both op stores in memory), 642 MB at 100k.
 
 ## Issue #33: format v1 snapshots, 1M ops, 100-replica re-measure (2026-09-29)
 
