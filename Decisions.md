@@ -145,3 +145,16 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Context:** develop exists only locally. Should it be pushed as a backup before core changes?
 - **Decision:** No. develop is not backed up or pushed between releases; the user accepts the local-loss risk. Pushes happen only at release.
 - **Decided by:** human (2026-09-28), in the Hub Planner session.
+
+## D-029 On-disk format v1: state snapshots + per-batch commit markers
+- **Context:** 1M-op open/status is still ~5.9 s after #31, above [D-026](#d-026-performance-targets).
+- **Decision:** One format bump introduces both:
+  - **State snapshots:** open reads the latest valid snapshot plus the ops after it.
+  - **Per-batch commit markers:** an op batch counts only once its commit marker is durable; an incomplete trailing batch is ignored on open.
+- **Migration:** v0 repos are migrated automatically and crash-safely on first open by a v1 binary. A v0 binary refuses v1 repos with a clear message.
+- **Decided by:** human (2026-09-29), in the Hub Planner session, as recommended.
+
+## D-030 Re-measure 100-replica scale after snapshots
+- **Context:** The dense version-vector memory question from #28/#30.
+- **Decision:** After the snapshot work (D-029), re-run the 100-replica scale measurement.
+- **Decided by:** human (2026-09-29), in the Hub Planner session, as recommended.
