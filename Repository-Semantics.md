@@ -486,3 +486,66 @@ Ignore rules (§1.6, #24) do not affect sync: they apply only to the working-dir
 - **watch:** each step is one of the commands above under the repo lock, with the same guarantees; a step's output line is printed only after its last sync.
 
 **Recovery on open/resume** (unchanged apart from the NUL rule): torn or NUL tails truncated with a warning; `blobs/tmp-*` and `tmp/` swept by writers under the exclusive lock; `checkout-in-progress` → `hub checkout` resumes.
+
+### A.2 On-disk format v1 (#33) [decision-proposal; implements D-029]
+Format v1 adds **per-batch commit records** to `ops.log` and a **state snapshot** (`.hub/snapshot`). v0 repositories are migrated automatically on first open by a v1 binary (A.2.6). Everything in Appendix A and A.1 that this section does not change still holds. The sync wire (§4) is unchanged.
+
+**A.2.1 Files changed from v0**
+
+| Path | v1 content | Notes |
+|---|---|---|
+| `replica` | `barocss-hub/replica/v1\n<32 hex>\n` | **The version marker** and the migration's single commit point (A.2.6). A v0 binary checks this exact header before it reads any other file and fails with `corrupt .hub/replica` (A.2.5). |
+| `format` | `barocss-hub/format/v1\n` | Informative copy of the version, for tools and future binaries. Written after the switch. If present, it must agree with `replica`; a v1 binary refuses any other value. |
+| `ops.log` | header `barocss-hub/oplog/v1`; `O ...` records as in v0, plus `B` commit records | A.2.2. |
+| `snapshot` | binary, A.2.3 | A cache: deleting it never changes observable state. |
+| `peers` | header `barocss-hub/peers/v1` | Always present in v1 (header only when there are no peers), so v0 `hub peer`/`hub watch` refuse (A.2.5). A v1 binary also reads the v0 header. |
+| `watch.lock` | empty | Always present in v1 (created at init/migration), so a v0 `hub watch` that fails leaves `.hub/` byte-identical (A.2.5). |
+
+Unchanged: `checkpoints.log`, `published.log`, `pending.log`, `warnings.log`, `blobs/`, `index`, `tmp/`, `checkout-in-progress`, `pinned`, `watch.pid`, `lock`.
+
+**A.2.2 Batches and commit records (`ops.log`)**
+- A **batch** is the run of `O` records written by one append (one `record`, one mkdir/touch/mv/rm, one side of one `sync`, the ops of one watch step). It ends with one **commit record**, framed like every record (`<body>\t<crc>\n`):
+  `B <seq> <count> <chain>`
+  - `seq`: 1 for the first batch, then +1 per batch (decimal).
+  - `count`: number of `O` records in the batch (>= 1; a batch is never empty).
+  - `chain`: 16 lowercase hex = the first 8 bytes of SHA-256( `chain` of batch `seq-1` (16 ASCII hex; `0000000000000000` for seq 1) ‖ the 8-hex `crc` of each `O` record of the batch, in file order ). The chain commits to the whole log prefix, so the commit record of batch k identifies the log up to and including batch k.
+- **Append order.** Write the batch's `O` lines, then its `B` line (plain writes), then one log sync. A command acknowledges (exits 0 / prints) only after that sync. If an append stops early (error or interrupt hook), the `O` lines already written get a `B` record for exactly those lines, then the sync; so "persisted" still means durable and complete.
+- **Open rule.** Read the log from the start (or from the snapshot's covered offset, A.2.3):
+  1. The **committed prefix** is the longest run of complete batches from the start: every record crc-valid and newline-terminated, each batch = one or more `O` records followed by a `B` whose `seq`, `count` and `chain` check out. Only committed batches are applied.
+  2. The rest of the file after the committed prefix is the **uncommitted tail**. If the tail contains a **self-consistent batch** (a crc-valid `B` preceded by exactly `count` crc-valid `O` lines whose chain, computed from the preceding committed chain, matches), acknowledged data follows damage: that is **corruption**; the open fails and the file is left byte-identical. A `B` record inside the tail whose seq, count or chain does not match is not self-consistent.
+  3. Otherwise the tail is un-acknowledged (a crash or power loss during the last append) and is **truncated** (`set_len` + fsync) to the end of the committed prefix, with a warning. This covers every torn form: a cut last line, a bad crc, `O` lines with no `B`, a `B` whose batch lost a line, and zero-filled holes (NUL bytes) anywhere in the tail.
+- **NUL/hole rule, redefined (replaces the A.1 rule for `ops.log`).** A NUL byte, a bad crc or a missing newline *before the end of the last committed batch* is corruption (hard error, file untouched). The same damage *after* it is part of the uncommitted tail and is truncated, whether or not other records of that batch survived. Rationale: each batch is synced before the next one is written, so no batch can be committed after a batch that was not durable; a power loss can only damage the last, un-acknowledged batch. This fixes the #29 limitation (a zero hole followed by surviving records of the same un-acknowledged batch used to be reported as corruption): it now recovers automatically.
+- An op's `id` repeated with an identical op is skipped (as v0); with a different op it is corruption. Ops with missing deps are corruption. Every batch is appended in `<` order, so every committed prefix is causally closed.
+- `checkpoints.log`, `published.log`: single-record appends, v0 torn-tail and NUL rules unchanged (A.1).
+
+**A.2.3 Snapshot (`.hub/snapshot`)**
+- **Contents.** Everything open needs to skip replay: the replica's derived state (tree state, per-node parent setter, the applied-op log in `<` order with each op's undo record and fold outcome, the D-014 view and its revive triples) and the position it covers. The op store (`id -> op`) and the replica's `known` set are rebuilt from the applied-op log; the pending set is always empty in `.hub/` (ops with missing deps are corruption, sync buffers them in `pending.log`, which is not cached). Checkpoints are re-read from `checkpoints.log` (small). Causality/version-vector tables and the conflict set are not stored: they are derived on demand, as before (see Performance for the measured cost).
+- **Encoding.** Little-endian binary:
+  `barocss-hub/snapshot/v1\n` ‖ covered log offset (u64) ‖ covered batch seq (u64) ‖ covered chain (16 ASCII hex) ‖ covered op count (u64) ‖ payload length (u64) ‖ payload ‖ checksum (u64 over everything before it).
+  The checksum is a fast non-cryptographic 64-bit hash (a cache only needs to catch accidental damage). The covered offset is the byte offset just after the covered batch's `B` line.
+- **Validation (it is never trusted blindly).** On open, the snapshot is used only if all hold: the magic line matches; the checksum matches; the payload decodes completely with no trailing bytes; the covered offset is <= the `ops.log` length and the log's bytes just before that offset are exactly the framed `B <seq> <count> <chain>` line of the covered position (this binds the snapshot to the log position *and*, through the chain, to the whole prefix); the decoded op count equals the covered op count. Then only the batches after the covered offset are read, checked (A.2.2 open rule, with the snapshot's seq and chain as the starting point) and replayed.
+- **Fallback.** If any check fails (corrupt, truncated, wrong version, bound to a log that no longer exists or to another repository), open prints `warning: ignoring .hub/snapshot (<reason>); replaying ops.log` and replays the whole log as without a snapshot. A writer (exclusive lock) also removes the bad snapshot, so the warning is not repeated; a new one is taken by the policy below. Read-only commands never write.
+- **Crash-safe write.** `.hub/.snapshot.tmp` write + flush → [`snapshot-written`] → barrier → rename to `snapshot` → [`snapshot-renamed`] → `dsync(.hub/)`. A crash leaves the old snapshot or the new one, both valid (an old snapshot is simply followed by a longer replayed tail). A leftover `.snapshot.tmp` is ignored and overwritten.
+- **When snapshots are taken.** Only by a command that holds the exclusive lock (record, mkdir/touch/mv/rm, commit, publish, checkout, reid, sync on both sides, each watch step), after all its acknowledged work is durable, and only when the ops replayed on top of the current snapshot (the tail) reach `max(SNAP_MIN, covered / SNAP_DIV)` ops, with `SNAP_MIN = 4096`, `SNAP_DIV = 16` [decision-proposal]; always right after a migration if the log has at least `SNAP_MIN` ops. Taking or not taking a snapshot never changes any output; a failure to write one is a warning, never an error (the command's own work is already durable). `HUB_SNAPSHOT_MIN=<n>` overrides `SNAP_MIN` and `HUB_NO_SNAPSHOT=1` disables reading and writing snapshots (debugging and benchmarks).
+
+**A.2.4 Crash stages (test hooks, `HUB_TEST_CRASH_STAGE`)**
+Appends: `ops-appended` (O lines written) → `commit-written` (B line written, not synced) → log sync → `ops-fsynced`. Snapshot: `snapshot-written`, `snapshot-renamed`. Migration: `mig-log-written`, `mig-log-synced`, `mig-replica-tmp`, `mig-switched`, `mig-log-renamed`, `mig-peers`, `mig-format` (A.2.6). A process crash after `commit-written` keeps the batch (the page cache survives); a power loss before `ops-fsynced` may drop it (never partly: the open rule drops the whole batch).
+
+**A.2.5 Old (v0) binaries**
+A v0 binary must refuse a v1 repository **before writing anything**, and must never truncate a v1 log. The v0 code paths, as shipped up to develop 0aff2d9:
+- Every command that opens the repository (record, checkout, mkdir, touch, mv, rm, ls, status, commit, log, show, publish, warnings, reid, sync, each watch step) goes through `Repo::open_dir_with`: take `.hub/lock` (an existing empty file, opened without truncation), read `replica`, compare its first line with `barocss-hub/replica/v0`. A v1 `replica` fails there with `corrupt .hub/replica`, before `ops.log` is read, so the v0 torn-tail truncation code is never reached. As a second guard, the v0 log reader checks the header line first and returns `missing or wrong header` before any truncation.
+- `hub peer add|rm|list` do not open the repository: they read `peers`, whose v1 header fails the v0 check (`corrupt .hub/peers`) before anything is written.
+- `hub watch` takes `watch.lock` (already present in v1, not modified), writes `watch.pid`, then fails reading `peers` and removes `watch.pid` on exit. Net effect: `.hub/` byte-identical.
+- `hub init` in a v1 repository refuses (`already a hub repository`); `help` touches nothing.
+The v0 message is not specific ("corrupt"), because the v0 binaries cannot be changed; v1 binaries refuse newer versions with `unsupported repository format ... (this hub understands v0 and v1)`.
+
+**A.2.6 Migration v0 -> v1**
+Runs on the first open by a v1 binary, under the exclusive lock (a shared-lock command drops its lock, takes the exclusive lock, migrates, and reopens under its own mode). Every step before the switch leaves the v0 files untouched; the switch is one atomic rename.
+1. Read `replica` (v0) and `ops.log` with the v0 rules, **in memory only**: a torn or NUL v0 tail is left out of the new log, the v0 file is not truncated. Decode and validate exactly as a v0 open (duplicates, closure). Any error: stop, nothing written.
+2. Write `.hub/ops.log.v1` = v1 header + **one batch** holding every v0 op in v0 file order (v0 has no batch boundaries; all of it was acknowledged, so a single batch is exact; an empty log gives a header-only file) → [`mig-log-written`] → flush + barrier → [`mig-log-synced`].
+3. **Switch:** write `.hub/.replica.tmp` = v1 replica file (same id), flush → [`mig-replica-tmp`] → rename over `replica` → `dsync(.hub/)` → [`mig-switched`]. From here on the repository is v1 and v0 binaries refuse it.
+4. Roll forward: rename `ops.log.v1` over `ops.log` → `dsync(.hub/)` → [`mig-log-renamed`]; write `peers` with the v1 header (write_atomic; keeps the peer list) → [`mig-peers`]; create `watch.lock` if missing, write `format` (write_atomic) → [`mig-format`].
+5. Take a snapshot (A.2.3) if the log has at least `SNAP_MIN` ops.
+**Crash safety.** Crash before step 3's rename: `replica` is still v0; v0 binaries work normally (they may even append to the v0 log); a v1 binary restarts the migration from step 1 and overwrites `ops.log.v1`/`.replica.tmp`. Crash after the rename: `replica` is v1; on every open a v1 binary checks for roll-forward work (`ops.log.v1` present; `peers` missing or v0; `watch.lock` or `format` missing) and finishes step 4 under the exclusive lock before continuing. Step 4's renames only happen after the switch is durable (`dsync`), so a power loss cannot leave a v1 `ops.log` under a v0 `replica`. Idempotent: rerunning any step gives the same files. Migrating never changes the op set, checkpoints or any output (tested byte-for-byte).
+
+**A.2.7 `init` (v1)**: write_atomic `ops.log` (v1 header), `checkpoints.log`, `peers` (v1 header), `format`; create `watch.lock`; then `replica` (v1) last.
