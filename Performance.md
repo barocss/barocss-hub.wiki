@@ -1,6 +1,45 @@
 # Performance
 
-Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below), then **bottleneck #2 fixed** by Issue #29 (commit da03f14 on `hub/issue-29`; see "After #29" below). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below), then **bottleneck #2 fixed** by Issue #29 (commit da03f14 on `hub/issue-29`; see "After #29" below), then **1M ops measured** by Issue #30 (see "Issue #30" below). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+
+## Issue #30: 1M ops, replica run, 100k re-measure (2026-09-29)
+develop a881afb plus `hub/issue-30` fd5e29b (only message text and a test-seed env changed; no performance change). Same machine, release, `caffeinate -i`, per-command timeout 900 s. **No optimization in this Issue.**
+
+**1M ops.** `hub-bench ops --files 10000 --per 10000 --targets 100000,1000000`. The Issue suggested 1k files, but with at most one op per file per record that would need about 1000 record rounds. 10k files keeps the build to 100 rounds. The build took 1118 s (18.6 min, under the 20 min cap), and the slowest round took 25.9 s. `.hub` was 233 MB with 98 checkpoints. Wall s / peak RSS MB:
+
+| command | 100,100 ops | 1,000,101 ops | D-026 target | pass at 1M |
+|---|---|---|---|---|
+| status (clean) | 0.83 / 365 | **23.29 / 3172** | <= 1 s | **FAIL** (23x) |
+| status (1 edit) | 0.82 / 366 | **23.60 / 3287** | <= 1 s | **FAIL** |
+| record (1 edit) | 0.77 / 389 | **22.32 / 3050** | <= 1 s | **FAIL** |
+| log | 1.54 / 236 | 138.19 / 2390 | - | slow |
+| sync into empty repo | 6.26 / 599 | 52.47 / 5213 | <= 60 s (1-week offline) | ok (barely) |
+| checkout into empty dir | 3.30 / 338 | 9.12 / 2882 | - | - |
+
+Open/replay is not a separate command. status, record and log each open and replay the log, so their times include it. The profile below splits open from the rest.
+
+**Profile, `status` at 1M ops** (macOS `sample`, 20 s, 14,975 samples in `hub_cli::run`):
+- 94.7 % (14,184) is in `Repo::open_dir_with` → `store::decode_ckpt` → `Checkpoint::from_frontier`. That splits into `Version::downclose` (7,557) and `Version::frontier` (6,389). Each of the 98 checkpoint records is rebuilt with a full down-closure over the op log: O(checkpoints x ops), about 10^8 at 1M ops. The rest is BTreeMap insert, memmove and malloc under those two calls.
+- 3.6 % (535) is the actual op replay (`Replica::receive_all`, `buffer`, `refresh_view`).
+- Everything else, including `evaluate` and the working-dir scan, is under 1 %.
+
+**Ranked causes (1M-op status/record fail):**
+1. **Checkpoint decode on open is O(checkpoints x ops)** (`store::decode_ckpt` → `Checkpoint::from_frontier` → `downclose` + `frontier`; about 95 % of samples). This cause was not on the Issue's list. It also explains why 100k ops with 5k files (18 checkpoints) is slower (1.18 s) than 100k ops with 10k files (8 checkpoints, 0.83 s). Candidate fix, for a later Issue: trust the stored frontier, validate lazily or once with a single linear pass, or persist checkpoint versions.
+2. **Full replay without snapshots** (receive_all about 4 % of samples). This is small today, but it becomes the floor once cause 1 is fixed. It is bottleneck 1(c).
+3. **Memory.** Peak RSS is about 3 GB for status and 5.2 GB for sync at 1M ops (about 3 KB per op), which is roughly linear from 100k (365 MB). The profile does not separate the dense VV (`Causality`) memory. The replica run below was meant to test that and did not finish.
+- The Revived pass O(D x M) did not show in the profile (not a cause here: no concurrent delete/move).
+
+**100k ops x 100 replicas: partial, stopped by user decision (time).** A script built a 5k-file base (about 10k ops) plus 99 clones. Each replica, and A, made 20 offline record rounds of 50 edits on its own 50-file slice, for about 1000 ops per replica and about 110k ops in total over 100 replica ids. Building the replicas took 714 s. The star sync of the 99 replicas into A was then stopped, so no status, record or log numbers at 100 replicas were taken. The Causality O(ops x replicas) memory question (#28 open point) is **still open**.
+
+**100k-op status/record re-measure (item 4).** `hub-bench ops --files 5000 --per 5000 --targets 100000` was run 5 times (fresh repo each run, 100,050 ops, 18 checkpoints). Wall s:
+
+| command | median | min | max | runs |
+|---|---|---|---|---|
+| status (clean) | **1.178** | 1.152 | 1.185 | 1.178, 1.152, 1.181, 1.177, 1.185 |
+| status (1 edit) | **1.187** | 1.127 | 1.217 | 1.127, 1.144, 1.208, 1.187, 1.217 |
+| record (1 edit) | **1.065** | 1.031 | 1.136 | 1.031, 1.049, 1.136, 1.085, 1.065 |
+
+The spread is small (at most 8 %), so the 1.1-1.2 s reading from #29 is **real, not noise**: at 100k ops with 5k files, status and record are just over the D-026 1 s target. Peak RSS was 321-369 MB. The gap from #28's 0.83 s is explained by checkpoint count (cause 1 above), not by #29.
 
 ## After #29: group-commit durability (2026-09-29)
 One barrier per batch instead of one `F_FULLFSYNC` per blob, file and op; same durability contract ([[Repository-Semantics]] Appendix A.1). No on-disk format change. Same machine, release, `caffeinate -i`, per-command timeout 600 s. "Before" is develop fd8138f (#28 merged) rerun in the same session. "After" is `hub/issue-29` da03f14. Wall time in seconds.
