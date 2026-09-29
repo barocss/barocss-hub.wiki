@@ -1,6 +1,33 @@
 # Performance
 
-Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below), then **bottleneck #2 fixed** by Issue #29 (commit da03f14 on `hub/issue-29`; see "After #29" below), then **1M ops measured** by Issue #30 (see "Issue #30" below). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below), then **bottleneck #2 fixed** by Issue #29 (commit da03f14 on `hub/issue-29`; see "After #29" below), then **1M ops measured** by Issue #30 (see "Issue #30" below), then **checkpoint decode and short-id index fixed** by Issue #31 (see "Issue #31" below). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+
+## Issue #31: lazy checkpoint decode, range-based short ids (2026-09-29)
+
+Branch `hub/issue-31` (base develop a881afb, develop 51677ad merged in). No on-disk format change.
+
+**Design.**
+- `FrontierCheck` (hub-core `checkpoint`). One O(ops x deps) scan per open checks that the store is closed and Lamport. Each checkpoint frontier is then checked for membership only. The greatest missing id gives `Missing(id)`, the same error as the eager `downclose`. A frontier with 2 or more ids is canonicalized to `max≺` with a `tree::Causality` that is built once and only when needed, so an antichain stays unchanged and a comparable set is absorbed exactly as before (the eager path never rejected it). A store that is not closed or not Lamport falls back to the eager down-closure. `Checkpoint::version` is computed lazily and memoized.
+- `VersionIndex::short` now does two BTreeMap neighbour lookups instead of hex-formatting every key. The key that shares the longest prefix is a sorted neighbour. `resolve` is a range scan from the zero-padded prefix. Output is byte-identical: the #13 goldens pass and the old scans are kept as oracles.
+- Oracles (test-only): `Checkpoint::from_frontier_eager`, `VersionIndex::short_scan` / `resolve_scan` (hub-core `oracle` feature), and `store::decode_ckpt_eager` switched on by `store::EAGER` (cfg(test)). Equivalence proptests run 512 cases each: core (checkpoints, errors, ids, versions, compare, resolve, short, on closed, non-closed and non-Lamport stores) and CLI (open errors, `log`, `status`, `show`, resolve errors, with random local and published checkpoints including unknown ids and non-antichains). Mutation check: skipping the antichain canonicalization fails both core tests.
+
+**Before/after** (same machine, release, caffeinate; old = develop a881afb binary on the same data). 5 runs, median (min-max), wall s:
+
+| command | 100k before | 100k after | 1M before | 1M after | 1M speedup |
+|---|---|---|---|---|---|
+| status (clean) | 1.008 (1.001-1.108) | **0.541** (0.533-0.558) | 25.2 (1 run) | **5.88** (5.76-5.96) | 4.3x |
+| status (1 edit) | 1.012 (1.008-1.061) | **0.533** (0.526-0.538) | 25.6 (1 run) | **5.76** (5.72-5.95) | 4.4x |
+| record (1 edit) | 0.921 (0.894-0.957) | **0.527** (0.518-0.536) | 23.7 (1 run) | **4.82** (4.72-4.90) | 4.9x |
+| record -m (3 runs / 1 run) | 1.18 | **0.62** | 26.1 | **6.14** | 4.3x |
+| log (3 runs / 1 run) | 3.27 | **0.31** | 140.9 | **3.61** | 39x |
+
+100k = 5k files, 100,050 ops, 18 checkpoints. 1M = 10k files, 1,000,100 ops, 98 checkpoints (the #30 setup). With the new binary the 1M build took 627 s, against 1118 s in #30. Output of `log`, `status` and `show` at 1M is byte-identical between old and new.
+
+**Targets.** 100k status/record at or below 1 s: **met** (0.54 s). 1M reduced 10x from 23 s: **not met** (about 4.4x). The floor below explains why.
+
+**`log` finding.** The cause was different: `VersionIndex::short` scanned and hex-formatted all ~1M keys for every printed id (98 x 1M). It is fixed by the neighbour lookup (item 1 from the Planner).
+
+**New floor at 1M (replay).** `hub ls` (open = read + decode ops.log + `receive_all` replay + checkpoint check, no status work) takes 2.74 s, which is 47 % of status (5.8 s) and 12 % of the old 23 s. Open alone is above the 2.3 s 10x goal, so 10x needs the snapshot Issue. The rest of status at 1M, from a `sample` profile: a full `tree::evaluate` for conflicts (about 1 s), `Repo::index` (about 0.7 s: 1M SHA-256 principal ids plus `head()`), repeated `Repo::head()` (`Version::from_ops` closure check plus frontier), `FrontierCheck::new` twice (open plus `read_published`), and a store clone in `warnings_view`. At 100k, `ls` is 0.23 s (43 % of status).
 
 ## Issue #30: 1M ops, replica run, 100k re-measure (2026-09-29)
 develop a881afb plus `hub/issue-30` fd5e29b (only message text and a test-seed env changed; no performance change). Same machine, release, `caffeinate -i`, per-command timeout 900 s. **No optimization in this Issue.**
