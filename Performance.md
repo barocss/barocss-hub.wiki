@@ -1,6 +1,47 @@
 # Performance
 
-Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below), then **bottleneck #2 fixed** by Issue #29 (commit da03f14 on `hub/issue-29`; see "After #29" below), then **1M ops measured** by Issue #30 (see "Issue #30" below), then **checkpoint decode and short-id index fixed** by Issue #31 (see "Issue #31" below), then **per-command overhead cut** by Issue #32 (see "Issue #32" below). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below), then **bottleneck #2 fixed** by Issue #29 (commit da03f14 on `hub/issue-29`; see "After #29" below), then **1M ops measured** by Issue #30 (see "Issue #30" below), then **checkpoint decode and short-id index fixed** by Issue #31 (see "Issue #31" below), then **per-command overhead cut** by Issue #32 (see "Issue #32" below), then **on-disk format v1 (snapshots + batch commit records)** by Issue #33 (see "Issue #33" below; D-026 status/record <= 1 s at 1M ops now met). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+
+## Issue #33: format v1 snapshots, 1M ops, 100-replica re-measure (2026-09-29)
+
+Branch `hub/issue-33` (base develop 0aff2d9), final commit 3b3c04c. Spec: Repository-Semantics Appendix A.2. Release, `caffeinate -i`, every run capped with `timeout -s KILL 900`. Same data as #32: 100k = `hub-bench ops --files 5000 --per 5000` (100,050 ops, built by the develop 0aff2d9 v0 binary), 1M = `--files 10000 --per 10000` (1,000,100 ops, 98 checkpoints). Each size was copied (APFS clone), migrated by its first v1 open, then measured. 5 runs, median (min-max), wall s. "no snapshot" = `HUB_NO_SNAPSHOT=1` (full replay). Stdout and stderr of status, log, `ls -l` and `show <head>` were asserted byte-identical with and without the snapshot at both sizes.
+
+| command | 100k snapshot | 100k no snapshot | 1M snapshot | 1M no snapshot | #32 1M | target | 1M pass |
+|---|---|---|---|---|---|---|---|
+| ls (open only) | 0.052 (0.050-0.052) | 0.203 | **0.437** (0.430-0.440) | 2.113 | 2.550 | - | - |
+| status clean | 0.090 (0.089-0.093) | 0.267 | **0.634** (0.623-0.646) | 2.492 | 3.345 | <= 1 s | **yes** |
+| status 1 edit | 0.097 (0.090-0.105) | 0.266 | **0.669** (0.619-0.699) | 2.520 | 3.345 | <= 1 s | **yes** |
+| record 1 edit | 0.149 (0.147-0.151) | 0.322 | **0.617** (0.611-0.633) | 2.462 | 2.904 | <= 1 s | **yes** |
+| record -m | 0.170 (0.168-0.173) | 0.343 | **0.808** (0.801-0.817) | 2.683 | 3.212 | - | - |
+| log | 0.056 (0.054-0.058) | 0.221 | **0.504** (0.497-0.514) | 2.347 | 2.778 | - | - |
+| show head | 0.063 (0.062-0.064) | 0.230 | **0.512** (0.508-0.522) | 2.314 | 2.761 | - | - |
+
+- **Migration** v0 -> v1 (first open, includes validation, the v1 log rewrite, the switch and the first snapshot): 0.46 s at 100k, **4.04 s at 1M** (4.4-5.1 s in earlier runs).
+- **Sizes at 1M:** `ops.log` 195.7 MB (v0 195.7 MB + one commit record), `snapshot` 83.4 MB. 100k: 19.1 MB / 8.3 MB.
+- The "record" rows run with a small tail after the snapshot (the policy writes a new snapshot only every max(4096, ops/16) ops), which is the normal case.
+
+**What the snapshot run spends at 1M (macOS `sample`, status).** Open ~0.4 s: read + checksum + decode 83 MB, rebuild the op store from the applied log, re-read checkpoints. Then conflicts ~0.12 s, short-id index ~0.07 s, working-dir scan ~0.04 s.
+
+**Changes that got there, besides the snapshot:**
+- `Causality` uses a sorted id vector and CSR deps instead of hash maps, and `Replica::conflicts` passes log positions (conflict derivation at 1M: ~0.48 s -> ~0.12 s). Covered by the #28/#32 equivalence proptests (unchanged, 512 cases each).
+- The CLI process no longer frees the replayed repository at exit (`set_fast_exit`, ~0.19 s at 1M). In-process callers (tests) still drop it.
+- Head frontier and max counter are cached in the snapshot and carried over the tail (`head_memo` was ~0.08 s).
+- `Replica::receive_all` integrates every ready op of a batch in one merged undo/redo pass. This also fixed a quadratic replay of multi-replica logs, whose file order is not `<` order: 65k ops from 54 replicas took **57 s** to replay, now **0.23 s** (existing since #28, found by the D-030 run). No-snapshot 1M replay also fell from 2.55 s to 2.11 s.
+
+**Short-id index not persisted (#32 addendum).** It is not needed for the target (status is 0.63-0.67 s at 1M, the index is ~0.07 s of it). Persisting it would add ~56 MB (1M × (32-byte version id + op id)) to the snapshot and need incremental maintenance for every tail, and D-005 output depends on all principal ids. So it is still rebuilt, only by commands that print or resolve ids.
+
+**D-030: 100 replicas (partial, stopped at the time cap).** Setup as #30: a 5k-file base (~5k ops), 99 clones (own replica ids), each replica, and A, did 20 offline rounds of 50 edits on its own slice (100 × 1000 ops). The build took 861 s. The star sync of replicas 1..99 into A was killed at 900 s after **54 replicas**: sync k took 5.4 s (k=10), 10.0 (20), 15.2 (30), 22.0 (40), 27.0 s (50), peak RSS 184-523 MB. At that point A had 65,050 ops over 55 replica ids:
+
+| on A (65k ops, 55 replica ids) | wall s | peak RSS MB |
+|---|---|---|
+| status (after checkout) | 0.18-0.19 | 160-164 |
+| record 1 edit | 0.15-0.27 | 125-149 |
+| log | 0.04 | 145 |
+| sync one more replica (r054, r055) | 32.6, 26.2 | 430, 456 |
+
+- The dense-VV memory question from #28/#30 is **not a problem at this scale**: status stays at ~160 MB with 55 replica ids, and even sync peaks at ~0.5 GB.
+- **Sync is the bottleneck, and it is not replay:** `sample` of one star sync shows 86 % in `rename(2)` in `BlobBatch::commit`. Each new peer receives all of A's accumulated blobs (~k × 1000 files into one flat `blobs/` directory), so star sync is O(N²) in blobs, and the per-file rename into a large flat directory dominates. Recommended follow-up Issue: blob transfer cost in sync (fan-out directories under `blobs/`, and/or not renaming per blob), then finish the 100-replica run.
+- Before the `receive_all` fix, the first status after the killed sync took 10.4 s (a 54k-op out-of-order tail over the snapshot); after it, 0.07 s.
 
 ## Issue #32: per-command overhead at 1M ops (2026-09-29)
 
