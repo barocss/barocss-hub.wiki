@@ -1,6 +1,46 @@
 # Performance
 
-Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below), then **bottleneck #2 fixed** by Issue #29 (commit da03f14 on `hub/issue-29`; see "After #29" below), then **1M ops measured** by Issue #30 (see "Issue #30" below), then **checkpoint decode and short-id index fixed** by Issue #31 (see "Issue #31" below). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+Status: **measurement** (Issue #27, 2026-09-28, develop d86ae3d, bench commit 77cb0dc on `hub/issue-27`), then **bottleneck #1 fixed** by Issue #28 (commit 59ff675 on `hub/issue-28`; see "After #28" below), then **bottleneck #2 fixed** by Issue #29 (commit da03f14 on `hub/issue-29`; see "After #29" below), then **1M ops measured** by Issue #30 (see "Issue #30" below), then **checkpoint decode and short-id index fixed** by Issue #31 (see "Issue #31" below), then **per-command overhead cut** by Issue #32 (see "Issue #32" below). The targets are the Planner defaults from #27 and the user has not confirmed them yet. Cells marked `~` are partial observations and cells marked `(extrapolated)` were not run.
+
+## Issue #32: per-command overhead at 1M ops (2026-09-29)
+
+Branch `hub/issue-32` (base develop 28c0a7e), commit 8a4c121. No on-disk format change; goldens unchanged.
+
+**Design.**
+- Conflicts come from the replica. `Replica` logs each op's fold outcome next to its undo record and keeps the D-014 revive triples from its last view refresh. `Replica::conflicts(&store)` derives invalid-op, cycle, same-node-move, content, edit-revived and revived from these, using `Causality` over the CLI store (built only if some node has 2+ applied moves or sets, or there are moves). It does not clone the ops and runs no second fold. If the store keys are not exactly the applied set it returns `None` and the caller uses `evaluate`.
+- Record/mutate planning uses `Replica::state_with_tail(ops)`, which previews the new head when the new ops are greater than every applied op and no D-014 revive is involved. Otherwise it returns `None` and `evaluate` is used. The new frontier is `(F(store) ∪ ids(ops)) − deps(ops)`, so the store is not cloned.
+- `show` of head uses the replayed state, with no down-closure and no evaluate.
+- Short-id index: explicit versions (genesis, checkpoints, head) go in a map. The per-op principal versions are in a flat sorted `Vec<(VersionId, OpId)>`, hashed in parallel threads with no per-entry allocation. `short`/`resolve` query both parts as one set, so the output is identical. The principal ids are still all hashed. D-005 short length depends on whether any indexed id shares 8+ hex digits, so skipping them would change output (about 2.3e-4 chance per printed id at 1M). The index is built only by commands that print or resolve an id.
+- `Repo` memoizes the head frontier and max counter, and the `FrontierCheck::scan` flag, keyed by store size and cleared on every append. `read_published` reuses the flag through `FrontierCheck::with_fast`.
+- `warnings_view` builds its replica over only the stored ops that pending ops can query (pending ids and their deps), not a clone of the store.
+- `Checkpoint`: a manual `Debug` without the memo. `Clone` **resets** the memo because a clone may go to another replica's store.
+
+**Equivalence.**
+- `hub-core equivalence::replica_conflicts_equal_evaluate` (512 cases): `Replica::conflicts` equals `evaluate` after each of two delivery batches, and `state_with_tail` equals `evaluate` and `receive_all`. Histories include own-chain-violating and extra-dep ones.
+- `lazy_checkpoint::split_index_equals_single_map` (512 cases) and a unit test with forced 8-64-digit shared prefixes over every principal/map split.
+- `hub-cli perf32_tests::cli_output_equals_pre32_oracle` (512 cases): two copies of one repo run the same edits, `record`/`record -m`/`commit`/`publish`/`checkout`/mkdir/touch/mv/rm and foreign concurrent ops. One copy uses the pre-#32 oracle paths (`ORACLE`). Stdout, stderr, results, logs and working trees of `status`, `status --ignored`, `log`, `show`, `show -l`, `ls`, `ls -l` and `warnings` must be equal. Content, edit-revived, same-node-move, name-collision, behind-head and pinned states all occur.
+- `sync::warnings_view_tests` (512 cases) compares the sub-store and the full clone.
+
+**Byte identity at 1M.** A develop 28c0a7e release binary and the new binary were run on the same 1,000,100-op repo. `status`, `log`, `ls`, `warnings` and `show`/`show -l` (head, a checkpoint, `zzzz`, `0000`) are identical. `record -m` on two clones gives identical stdout, `ops.log`, `checkpoints.log` and status afterwards. At 100k, `status`, `log` and `ls` are identical.
+
+**Mutation checks.**
+- A head memo kept across appends fails the CLI proptest on `record -m` (wrong label).
+- A stale revive set kept after a later receive fails `replica_conflicts_equal_evaluate`.
+- Both were reverted.
+
+**Before/after** (release, caffeinate, old and new runs interleaved on the same data). 5 runs, median (min-max), wall s. 100k = `ops --files 5000 --per 5000` (100,050 ops); 1M = `ops --files 10000 --per 10000` (1,000,100 ops, built in 483 s):
+
+| command | 100k old | 100k new | 1M old | 1M new | 1M speedup |
+|---|---|---|---|---|---|
+| ls (open/replay only) | 0.245 (0.243-0.265) | 0.250 (0.247-0.267) | 2.590 (2.516-2.636) | 2.550 (2.516-2.580) | 1.0x |
+| status clean | 0.555 (0.520-0.569) | **0.329** (0.322-0.338) | 5.894 (5.647-5.971) | **3.345** (3.315-3.468) | 1.76x |
+| status 1 edit | 0.573 (0.537-0.584) | **0.339** (0.321-0.349) | 5.708 (5.631-5.817) | **3.345** (3.299-3.540) | 1.71x |
+| record 1 edit | 0.548 (0.542-0.576) | **0.365** (0.361-0.379) | 4.740 (4.666-5.066) | **2.904** (2.834-2.917) | 1.63x |
+| record -m | 0.637 (0.618-0.659) | **0.375** (0.368-0.386) | 6.160 (5.996-6.469) | **3.212** (3.166-3.246) | 1.92x |
+| log | 0.347 (0.335-0.352) | **0.273** (0.271-0.283) | 3.619 (3.504-3.823) | **2.778** (2.696-2.847) | 1.30x |
+| show head | 0.480 (0.469-0.489) | **0.284** (0.279-0.289) | 5.047 (4.918-5.247) | **2.761** (2.755-2.851) | 1.83x |
+
+**New floor and replay share.** At 1M, replay (`ls`, 2.55 s) is 76 % of status (3.35 s), 88 % of record 1 edit, 79 % of record -m and 92 % of log. The non-replay remainder is now 0.8 s for status (conflict derivation, index hashing, wd scan, render), 0.35 s for record and 0.23 s for log. Only a snapshot or batch-marker format change (pending a user decision) can remove the replay part.
 
 ## Issue #31: lazy checkpoint decode, range-based short ids (2026-09-29)
 
