@@ -158,3 +158,14 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Context:** The dense version-vector memory question from #28/#30.
 - **Decision:** After the snapshot work (D-029), re-run the 100-replica scale measurement.
 - **Decided by:** human (2026-09-29), in the Hub Planner session, as recommended.
+
+## D-031 License: MIT
+- **Context:** Preparing for an alpha release.
+- **Decision:** MIT. Set `license = "MIT"` workspace-wide in Cargo.toml, and add a LICENSE file at the repo root.
+- **Decided by:** human (2026-09-29), in the Hub Planner session.
+
+## D-032 Installation as easy as git's
+- **Context:** Distribution for the alpha.
+- **Decision:** One standard package-manager command per OS (brew on macOS, apt/deb on Linux, winget on Windows), plus prebuilt binaries and a one-line install script. Users don't need a Rust toolchain. The exact channel list and the timing per stage go in the alpha plan.
+- **Open:** the binary name (`hub` collides with GitHub's legacy hub CLI).
+- **Decided by:** human (2026-09-29), in the Hub Planner session.
