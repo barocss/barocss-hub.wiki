@@ -10,12 +10,13 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
 - **Document shape**: an object whose first keys are `"schema": 1` and `"command": "<verb>"`, and whose **last** key is `"warnings"`: an array of strings (the text of each `warning:` line the command produced, e.g. torn-tail recovery, skipped symlinks, an ignored bad snapshot). Key order is fixed (golden tests compare bytes).
 - **Errors**: stdout is empty; stderr holds one document and the exit status is 1:
   `{"schema":1,"program":"barocss-hub","error":{"code":"<code>","message":"<human text>"},"warnings":[...]}`.
+  An error the remote end of a sync reported in a wire `Error` frame adds `"remote": true` after `message` (#43, [[Remote-Sync]] §5.2.6).
   `code` is chosen where the error is raised (`hub_cli::Code`, #37 repair), never derived from the message; `message` is human text and may change. One golden per code: `crates/hub-cli/tests/golden/json/code-<code>.json`.
 
   | code | meaning / what a tool does |
   |---|---|
   | `usage` | bad arguments, unknown command |
-  | `not-a-repository` | no `.hub/` here or above (also a peer path that is not a repository) |
+  | `not-a-repository` | no `.hub/` here or above (also a remote path that is not a repository) |
   | `already-exists` | `init` in a repository; `mkdir`/`touch`/`mv` onto an existing path |
   | `invalid-path` | `..`, empty or invalid name, moving/removing the root |
   | `no-such-path` | no node at the path; missing directory argument |
@@ -32,7 +33,14 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
   | `refused` | the working-directory update would clobber unrecorded or ignored data |
   | `duplicate-replica` | sync aborted: a copied `.hub/` (D-022): run `reid` |
   | `corrupt` | a damaged `.hub/` file, blob or unsupported format |
-  | `io` | i/o failure (also: the current directory cannot be read, exit 2) |
+  | `io` | i/o failure (also: the current directory cannot be read, exit 2; a transport failure: ssh exited, connection closed, with the ssh stderr tail) |
+  | `protocol` | wire protocol violation: no `BHUBWIRE` preamble (not barocss-hub, or a login banner), malformed or unexpected frame (#43) |
+  | `version-mismatch` | no common wire protocol version with the remote (both ranges in the message) |
+  | `limit` | a wire limit was exceeded (frame, chunk, list, blob size, or an existing record larger than the remote accepts; the message names the op) |
+  | `timeout` | the remote sent nothing within the step timeout (60 s, `Hello` 15 s) or the server session wall time (1 h) ran out |
+  | `unsupported` | a scheme or feature that is not implemented or not negotiated (`https://` remotes, `RefMoves`) |
+  | `forbidden` | refused by the server: path confinement (`--root`, `..`, `~user`, symlink escape), a bad forced command, or a write to a `serve --read-only` server |
+  | `bare` | `record`, `checkout`, `mkdir`, `touch`, `mv`, `rm`, `watch` in a bare repository (D-042) |
   | `error` | anything else (internal) |
 - **Exit status** (human and JSON): `0` success; `1` any command error; `2` the current directory cannot be read. A closed stdout (EPIPE) exits 0 quietly.
 - **Human mode errors** are `barocss-hub: <message>` on stderr (was `hub: `).
@@ -68,7 +76,9 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
 
 | command | keys after `schema`, `command` (then `warnings`) |
 |---|---|
-| `status [--ignored]` | `root`; `head {version, ops, checkpoints, published}`; `workdir {state, version, behind_ops, pinned, interrupted_checkout, clean}`; `watch {running, pid}`; `conflicts`; `sync_warnings`; `pending_ops`; `peers` (paths); `changes`; `blocked` (`[{path, with: [{path, node}]}]`, D-019); `unmaterialized` (paths); `tracked_but_ignored` (paths); `ignored` (`[{path, dir, default}]`, top-most of each ignored subtree, `default` = hidden by a built-in default; always present, `--ignored` changes nothing); `hidden_by_defaults` (count) |
+| `status [--ignored]` | `root`; `head {version, ops, checkpoints, published}`; `workdir {state, version, behind_ops, pinned, interrupted_checkout, clean}`; `watch {running, pid}`; `conflicts`; `sync_warnings`; `pending_ops`; `remotes` (`[{name, url, default}]`, #43; replaced `peers`, D-041); `changes`; `blocked` (`[{path, with: [{path, node}]}]`, D-019); `unmaterialized` (paths); `tracked_but_ignored` (paths); `ignored` (`[{path, dir, default}]`, top-most of each ignored subtree, `default` = hidden by a built-in default; always present, `--ignored` changes nothing); `hidden_by_defaults` (count) |
+| `status` in a bare repository | `root`; `bare: true`; `head`; `conflicts`; `sync_warnings`; `pending_ops`; `remotes` (no `workdir`, `watch`, `changes` or ignore keys) |
+| `sync [<remote\|url>]` | `remote` (the path or URL synced with), `received {ops, blobs, checkpoints}`, `sent {…}`, `read_only` (bool: the server announced `read-only`, pulled only), `head` (version), `pending_ops`, `output` (the human lines) — #43 |
 | `ls [-l] [path]` | `path` (the listed dir), `entries` (every entry below it, recursively, full paths, sorted) |
 | `show [-l] <version>` | `version`, `messages` (checkpoint messages on it), `entries` |
 | `log` | `checkpoints` (newest first; local then published-only, as the human `log`) |
@@ -80,7 +90,7 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
 | `checkout [--force] [<version>]` | `version`, `written`, `removed`, `at_head` |
 | `commit -m <msg>` | `checkpoint` |
 | `help` / `--version` | `text` / `version` (`command` is `"help"` / `"version"`) |
-| any other (`init`, `mkdir`, `touch`, `mv`, `rm`, `sync`, `publish`, `peer`, `reid`) | `output`: the human lines, as an array (content not stable) |
+| any other (`init`, `mkdir`, `touch`, `mv`, `rm`, `publish`, `remote`, `reid`) | `output`: the human lines, as an array (content not stable) |
 
 `workdir.state`: `"at-head"` (the working directory is head), `"behind"` (head has `behind_ops` ops the working directory lacks; after a sync; `checkout` fixes it), `"pinned"` (`checkout <old id>`; `pinned` holds that version; the watcher pauses), `"unknown"` (the index base does not resolve). `interrupted_checkout` true means run `checkout`.
 
@@ -92,15 +102,15 @@ One object per line: `{"schema":1,"event":"<name>",...}`. stderr stays empty unl
 
 | event | keys |
 |---|---|
-| `started` | `root`, `pid`, `peers` (count) |
+| `started` | `root`, `pid`, `remotes` (count; was `peers` before #43, D-041) |
 | `recorded` | `changes`, `head` |
 | `checked-out` | `version`, `written`, `removed`, `at_head`, `reason`: `"incoming"` (ops from a peer applied) or `"resume-interrupted"` |
-| `synced` | `peer`, `received {ops, blobs, checkpoints}`, `sent {…}` (only syncs that moved something) |
+| `synced` | `peer` (the remote's name), `received {ops, blobs, checkpoints}`, `sent {…}`, `read_only` (only syncs that moved something) |
 | `deferred` | `paths`: tracked files missing while their editor sidecar exists (save in progress, Repository-Semantics §1.6.1) |
 | `paused` | `pinned` (version) — once per pause |
 | `resumed` | — |
 | `warning` | `message` |
-| `error` | `stage` (`auto-record`, `apply`, `sync`), `message`, `peer` (sync) — the watcher keeps running |
+| `error` | `stage` (`auto-record`, `apply`, `sync`), `message`, `peer` and `code` (sync; the remote's name and the error code) — the watcher keeps running; a failing remote backs off (up to 32 sync intervals) |
 | `stopped` | — (SIGINT/SIGTERM, exit 0) |
 
 ## 4. For the VS Code extension (#38)
