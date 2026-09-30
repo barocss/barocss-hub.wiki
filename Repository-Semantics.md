@@ -257,6 +257,7 @@ If B now authors `b2 = (4,B)` (e.g. edits `/q/f`), its deps are `[(2,B), (3,C)]`
 - **[decided]** **Privacy covers labels only** (#15 review, #17). Private checkpoints (D-006) and local refs (D-010) keep only the *label* (name, move records, message) off other replicas. The **ops and content they point at replicate regardless** through the op log (§4.2–4.4); a private label is not an access-control mechanism (access control is out of scope, 4.10).
 
 ## 4 Sync model
+Remote transport and wire protocol v1 (#42) are **§5**, on the page [[Remote-Sync]].
 Inputs: §1–§3, [D-004](Decisions#d-004-user-facing-commits-a-commit-is-a-named-checkpoint), [D-005](Decisions#d-005-version-ids-frontier-based-short-ids), Issue #14, code on develop `ca593fb` (`tree::Replica`, `version.rs`, `checkpoint.rs`). Labels as above. Notation: `V_A` = the applied (causally closed) op set of replica A; `F_A = F(V_A)`; `K ⊆ V` means "known"; pending (buffered) ops are **not** part of `V_A`.
 
 ### 4.1 Goal and invariant
