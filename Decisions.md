@@ -189,6 +189,7 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 ## D-035 Blob pack format deferred
 - **Context:** #34 (sync blob transfer) and the [D-030](#d-030-re-measure-100-replica-scale-after-snapshots) 100-replica run. Storing one file per blob costs ~140 µs per file create, ~10M files per topology.
 - **Decision:** A blob pack format (one pack plus index per sync; a format change) is DEFERRED, to be revisited later. #34 keeps one file per blob.
-- **Interim (197d86a):** only lacking blobs are sent, held blobs are verified rather than trusted, one barrier per side. The R=50 star pass went from 551 s to 296 s.
+- **Interim (197d86a):** only lacking blobs are sent, one barrier per side. Per Repository-Semantics A.2.8, blobs named by a committed op are trusted via one readdir, and only unreferenced files are hash-verified. The R=50 star pass went from 551 s to 296 s.
+- **Known gap:** the receiver no longer detects bit rot in its own committed blobs at sync time (a decision-proposal in A.2.8).
 - **Consequence:** D-030's full 100 × 100k star+ring run can't fit in 60 min, so D-030 stays **partial** until packs exist.
 - **Decided by:** human (2026-09-29), in the Hub Compute session.
