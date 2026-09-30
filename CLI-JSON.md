@@ -10,8 +10,30 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
 - **Document shape**: an object whose first keys are `"schema": 1` and `"command": "<verb>"`, and whose **last** key is `"warnings"`: an array of strings (the text of each `warning:` line the command produced, e.g. torn-tail recovery, skipped symlinks, an ignored bad snapshot). Key order is fixed (golden tests compare bytes).
 - **Errors**: stdout is empty; stderr holds one document and the exit status is 1:
   `{"schema":1,"program":"barocss-hub","error":{"code":"<code>","message":"<human text>"},"warnings":[...]}`.
-  `code` is a coarse stable class; `message` is human text and may change.
-  Codes: `usage`, `not-a-repository`, `no-such-path`, `not-a-file`, `bad-version`, `no-such-blob`, `bad-blob-id`, `locked`, `not-at-head`, `refused`, `io`, `corrupt`, `error` (anything else).
+  `code` is chosen where the error is raised (`hub_cli::Code`, #37 repair), never derived from the message; `message` is human text and may change. One golden per code: `crates/hub-cli/tests/golden/json/code-<code>.json`.
+
+  | code | meaning / what a tool does |
+  |---|---|
+  | `usage` | bad arguments, unknown command |
+  | `not-a-repository` | no `.hub/` here or above (also a peer path that is not a repository) |
+  | `already-exists` | `init` in a repository; `mkdir`/`touch`/`mv` onto an existing path |
+  | `invalid-path` | `..`, empty or invalid name, moving/removing the root |
+  | `no-such-path` | no node at the path; missing directory argument |
+  | `not-a-file` / `not-a-directory` | wrong node kind |
+  | `bad-version` | version id not 4-64 hex digits |
+  | `not-found` | well-formed version id, checkpoint or peer that matches nothing |
+  | `ambiguous` | a prefix or checkpoint message matching several |
+  | `no-such-blob` / `bad-blob-id` | blob not stored / not 64 hex |
+  | `locked` | another watcher (or lock holder) is running |
+  | `behind` | the working directory is behind head: run `checkout` |
+  | `pinned` | the working directory is pinned to an old version: `checkout` to return (see the pinned way out) |
+  | `interrupted` | a checkout was interrupted: run `checkout` to finish it |
+  | `blocked` | paths collide with unmaterialized case-clashing paths (D-019) |
+  | `refused` | the working-directory update would clobber unrecorded or ignored data |
+  | `duplicate-replica` | sync aborted: a copied `.hub/` (D-022): run `reid` |
+  | `corrupt` | a damaged `.hub/` file, blob or unsupported format |
+  | `io` | i/o failure (also: the current directory cannot be read, exit 2) |
+  | `error` | anything else (internal) |
 - **Exit status** (human and JSON): `0` success; `1` any command error; `2` the current directory cannot be read. A closed stdout (EPIPE) exits 0 quietly.
 - **Human mode errors** are `barocss-hub: <message>` on stderr (was `hub: `).
 - **Encoding**: RFC 8259. Strings escape `"` `\` and every control character (U+0000–U+001F, U+007F) plus U+2028/U+2029; non-ASCII is raw UTF-8. Paths are UTF-8 (the scanner skips non-UTF-8 names with a warning). No dependency (hand-rolled writer, tested for control characters and non-ASCII).
@@ -46,7 +68,7 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
 
 | command | keys after `schema`, `command` (then `warnings`) |
 |---|---|
-| `status [--ignored]` | `root`; `head {version, ops, checkpoints, published}`; `workdir {state, version, behind_ops, pinned, interrupted_checkout, clean}`; `watch {running, pid}`; `conflicts`; `sync_warnings`; `pending_ops`; `peers` (paths); `changes`; `blocked` (`[{path, with: [{path, node}]}]`, D-019); `unmaterialized` (paths); `tracked_but_ignored` (paths); `ignored` (`[{path, dir}]`, top-most of each ignored subtree; always present, `--ignored` changes nothing) |
+| `status [--ignored]` | `root`; `head {version, ops, checkpoints, published}`; `workdir {state, version, behind_ops, pinned, interrupted_checkout, clean}`; `watch {running, pid}`; `conflicts`; `sync_warnings`; `pending_ops`; `peers` (paths); `changes`; `blocked` (`[{path, with: [{path, node}]}]`, D-019); `unmaterialized` (paths); `tracked_but_ignored` (paths); `ignored` (`[{path, dir, default}]`, top-most of each ignored subtree, `default` = hidden by a built-in default; always present, `--ignored` changes nothing); `hidden_by_defaults` (count) |
 | `ls [-l] [path]` | `path` (the listed dir), `entries` (every entry below it, recursively, full paths, sorted) |
 | `show [-l] <version>` | `version`, `messages` (checkpoint messages on it), `entries` |
 | `log` | `checkpoints` (newest first; local then published-only, as the human `log`) |
