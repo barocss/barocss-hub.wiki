@@ -198,3 +198,23 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Context:** After the rename to `barocss-hub` ([D-033](#d-033-name-barocss-hub)), should the repository directory and the ignore file be renamed to match?
 - **Decision:** No. The repository directory stays `.hub/` and the ignore file stays `.hubignore`. There is no format migration. This closes the open item under D-033.
 - **Decided by:** human (2026-09-30), in the Hub Planner session.
+
+## D-037 Remote transport: SSH first, HTTP later
+- **Context:** Moving from local-only sync to remote sync.
+- **Decision:** The spec defines the §4 message exchange independently of transport and covers both SSH and HTTP. SSH is implemented first, git-like: `barocss-hub remote add origin ssh://host/path`, then `barocss-hub sync origin`, with the remote side running `barocss-hub serve --stdio`. HTTP comes later.
+- **Decided by:** human (2026-09-30), in the Hub Planner session.
+
+## D-038 Topology: central replica
+- **Context:** Remote sync topology.
+- **Decision:** An always-on server holds a regular barocss-hub repo, and everyone syncs with it (like a git server). P2P is deferred.
+- **Decided by:** human (2026-09-30), in the Hub Planner session.
+
+## D-039 Background service ships with remote sync
+- **Context:** Automatic operation beyond `watch`.
+- **Decision:** A background service that starts at login (launchd/systemd) runs watch plus remote sync for registered repos. It ships together with remote sync.
+- **Decided by:** human (2026-09-30), in the Hub Planner session.
+
+## D-040 VS Code `autoStartWatch` defaults to true
+- **Context:** VS Code extension ([D-034](#d-034-alpha-includes-a-vs-code-extension-mvp)), after the real-install test (#41).
+- **Decision:** The extension's `autoStartWatch` setting defaults to true.
+- **Decided by:** human (2026-09-30), in the Hub Planner session.
