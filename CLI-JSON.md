@@ -32,7 +32,7 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
   | `blocked` | paths collide with unmaterialized case-clashing paths (D-019) |
   | `refused` | the working-directory update would clobber unrecorded or ignored data |
   | `duplicate-replica` | sync aborted: a copied `.hub/` (D-022): run `reid` |
-  | `corrupt` | a damaged `.hub/` file, blob or unsupported format |
+  | `corrupt` | a damaged `.hub/` file, blob or unsupported format; also a `.hub/remotes` whose name, url or exec fails the #45 safety rules (message `refusing …: remote X is unsafe: …; nothing was run`) |
   | `io` | i/o failure (also: the current directory cannot be read, exit 2; a transport failure: ssh exited, connection closed, with the ssh stderr tail) |
   | `protocol` | wire protocol violation: no `BHUBWIRE` preamble (not barocss-hub, or a login banner), malformed or unexpected frame (#43) |
   | `version-mismatch` | no common wire protocol version with the remote (both ranges in the message) |
@@ -41,6 +41,7 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
   | `unsupported` | a scheme or feature that is not implemented or not negotiated (`https://` remotes, `RefMoves`) |
   | `forbidden` | refused by the server: path confinement (`--root`, `..`, `~user`, symlink escape), a bad forced command, or a write to a `serve --read-only` server |
   | `bare` | `record`, `checkout`, `mkdir`, `touch`, `mv`, `rm`, `watch` in a bare repository (D-042) |
+  | `untrusted-remote` | first contact with an ssh remote from `.hub/remotes` that this user never added or trusted on this machine, with no terminal to ask (or `--json`) and no `--yes` (#45, [[Remote-Sync]] §5.9.7); fix: check it, then `remote trust <name>` or `sync --yes <name>` |
   | `error` | anything else (internal) |
 - **Exit status** (human and JSON): `0` success; `1` any command error; `2` the current directory cannot be read. A closed stdout (EPIPE) exits 0 quietly.
 - **Human mode errors** are `barocss-hub: <message>` on stderr (was `hub: `).
@@ -70,7 +71,8 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
   - `revived`: `node`, `path`, `delete`, `move`;
   - `edit-revived`: `node`, `path`, `edit`, `delete`;
   - `invalid-op`: `op`.
-- **sync warning**: `{"reason": "equivocation"|"lamport-violation"|"corrupt-blob"|"duplicate-replica", "peer", "author"|null, "op"|null, "detail", "stuck": [op ids], "first_seen", "text"}` (`text` = the human line).
+- **sync warning**: `{"reason": "equivocation"|"lamport-violation"|"corrupt-blob"|"duplicate-replica", "peer", "author"|null, "op"|null, "detail", "kept"|null, "received"|null, "action", "stuck": [op ids], "first_seen", "text"}` (`text` = the human line). #45: `text` is a sentence saying who (author replica, peer), which op, what differs and what to do, never Rust `Debug` text; `kept`/`received` are human descriptions of the two payloads of an equivocation (e.g. `create file "a" in 0.000…`), null for other reasons and for warnings stored before #45; `action` is what to do; `detail` is the stored detail (#45 equivocations: `kept: …\nreceived: …`; Lamport: `dep <id> is not older than the op <id> (Lamport rule)`).
+- **rejected op** (#45): `{"op", "reason": "equivocation"|"lamport-violation", "message"}` (`message` = what it means and what to do).
 
 ## 2. Documents
 
@@ -78,7 +80,7 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
 |---|---|
 | `status [--ignored]` | `root`; `head {version, ops, checkpoints, published}`; `workdir {state, version, behind_ops, pinned, interrupted_checkout, clean}`; `watch {running, pid}`; `conflicts`; `sync_warnings`; `pending_ops`; `remotes` (`[{name, url, default}]`, #43; replaced `peers`, D-041); `changes`; `blocked` (`[{path, with: [{path, node}]}]`, D-019); `unmaterialized` (paths); `tracked_but_ignored` (paths); `ignored` (`[{path, dir, default}]`, top-most of each ignored subtree, `default` = hidden by a built-in default; always present, `--ignored` changes nothing); `hidden_by_defaults` (count) |
 | `status` in a bare repository | `root`; `bare: true`; `head`; `conflicts`; `sync_warnings`; `pending_ops`; `remotes` (no `workdir`, `watch`, `changes` or ignore keys) |
-| `sync [<remote\|url>]` | `remote` (the path or URL synced with), `received {ops, blobs, checkpoints}`, `sent {…}`, `read_only` (bool: the server announced `read-only`, pulled only), `head` (version), `pending_ops`, `output` (the human lines) — #43 |
+| `sync [--yes] [<remote\|url>]` | `remote` (the path or URL synced with), `received {ops, blobs, checkpoints}`, `sent {…}`, `read_only` (bool: the server announced `read-only`, pulled only), `head` (version), `pending_ops`, `rejected` (`[rejected op]`: our pushed ops the remote rejected, #45), `rejected_reported` (bool: the remote speaks `rejected-ops`; false for a pre-#45 server, which cannot report), `output` (the human lines) — #43. Under `--json` an untrusted ssh remote is never asked about: `untrusted-remote` unless `--yes`. |
 | `ls [-l] [path]` | `path` (the listed dir), `entries` (every entry below it, recursively, full paths, sorted) |
 | `show [-l] <version>` | `version`, `messages` (checkpoint messages on it), `entries` |
 | `log` | `checkpoints` (newest first; local then published-only, as the human `log`) |
@@ -102,7 +104,7 @@ One object per line: `{"schema":1,"event":"<name>",...}`. stderr stays empty unl
 
 | event | keys |
 |---|---|
-| `started` | `root`, `pid`, `remotes` (count; was `peers` before #43, D-041) |
+| `started` | `root`, `pid`, `remotes` (count; was `peers` before #43, D-041), `sync` (bool; false under `watch --no-sync`, #45) |
 | `recorded` | `changes`, `head` |
 | `checked-out` | `version`, `written`, `removed`, `at_head`, `reason`: `"incoming"` (ops from a peer applied) or `"resume-interrupted"` |
 | `synced` | `peer` (the remote's name), `received {ops, blobs, checkpoints}`, `sent {…}`, `read_only` (only syncs that moved something) |
@@ -110,6 +112,8 @@ One object per line: `{"schema":1,"event":"<name>",...}`. stderr stays empty unl
 | `paused` | `pinned` (version) — once per pause |
 | `resumed` | — |
 | `warning` | `message` |
+| `untrusted-remote` | `peer`, `url`, `message` — an ssh remote this user never trusted is skipped (not contacted); once per remote per run; not an error, no backoff (#45) |
+| `rejected` | `peer`, `ops` (`[rejected op]`) — the remote rejected pushed ops (#45) |
 | `error` | `stage` (`auto-record`, `apply`, `sync`), `message`, `peer` and `code` (sync; the remote's name and the error code) — the watcher keeps running; a failing remote backs off (up to 32 sync intervals) |
 | `stopped` | — (SIGINT/SIGTERM, exit 0) |
 
