@@ -193,3 +193,8 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Known gap:** the receiver no longer detects bit rot in its own committed blobs at sync time (a decision-proposal in A.2.8).
 - **Consequence:** D-030's full 100 × 100k star+ring run can't fit in 60 min, so D-030 stays **partial** until packs exist.
 - **Decided by:** human (2026-09-29), in the Hub Compute session.
+
+## D-036 `.hub/` and `.hubignore` keep their names
+- **Context:** After the rename to `barocss-hub` ([D-033](#d-033-name-barocss-hub)), should the repository directory and the ignore file be renamed to match?
+- **Decision:** No. The repository directory stays `.hub/` and the ignore file stays `.hubignore`. There is no format migration. This closes the open item under D-033.
+- **Decided by:** human (2026-09-30), in the Hub Planner session.
