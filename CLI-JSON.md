@@ -1,0 +1,89 @@
+# CLI JSON output (schema 1, Issue #37)
+
+`--json` anywhere on the `barocss-hub` command line switches the output to machine-readable JSON. It is the interface for tools, starting with the VS Code extension (#38). Code: `crates/hub-cli/src/json.rs`. Golden documents: `crates/hub-cli/tests/golden/json/` (fixed replica id `…abc`); contract tests: `crates/hub-cli/tests/json.rs`, `editor.rs`.
+
+Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
+
+## 1. Contract
+
+- **stdout**: exactly one JSON document, one line, ending in `\n` (`watch --json`: one event per line, JSON Lines). Nothing else is ever written to stdout under `--json`.
+- **Document shape**: an object whose first keys are `"schema": 1` and `"command": "<verb>"`, and whose **last** key is `"warnings"`: an array of strings (the text of each `warning:` line the command produced, e.g. torn-tail recovery, skipped symlinks, an ignored bad snapshot). Key order is fixed (golden tests compare bytes).
+- **Errors**: stdout is empty; stderr holds one document and the exit status is 1:
+  `{"schema":1,"program":"barocss-hub","error":{"code":"<code>","message":"<human text>"},"warnings":[...]}`.
+  `code` is a coarse stable class; `message` is human text and may change.
+  Codes: `usage`, `not-a-repository`, `no-such-path`, `not-a-file`, `bad-version`, `no-such-blob`, `bad-blob-id`, `locked`, `not-at-head`, `refused`, `io`, `corrupt`, `error` (anything else).
+- **Exit status** (human and JSON): `0` success; `1` any command error; `2` the current directory cannot be read. A closed stdout (EPIPE) exits 0 quietly.
+- **Human mode errors** are `barocss-hub: <message>` on stderr (was `hub: `).
+- **Encoding**: RFC 8259. Strings escape `"` `\` and every control character (U+0000–U+001F, U+007F) plus U+2028/U+2029; non-ASCII is raw UTF-8. Paths are UTF-8 (the scanner skips non-UTF-8 names with a warning). No dependency (hand-rolled writer, tested for control characters and non-ASCII).
+- **Stability**: schema 1 may gain keys (and error codes); existing keys keep their names and meaning. Consumers must ignore unknown keys. A breaking change bumps `schema`.
+- **Caveat**: the flag is the exact argument `--json`, removed wherever it appears; a commit message that is literally `--json` cannot be given.
+
+### Value forms
+
+| value | form |
+|---|---|
+| node id / op id | `"<counter>.<32 hex replica>"`, e.g. `"2.00000000000000000000000000000abc"` (root: `"0.000…0"`) |
+| version | `{"id": "<64 hex>", "short": "<shortest unique prefix, ≥ 8>"}`; `short` is what `show`, `cat`, `checkout` accept |
+| blob id | `"<64 hex>"` (SHA-256 of the bytes; the empty file's blob is `e3b0…b855`) |
+| replica / peer / author | `"<32 hex>"` |
+| path | root-relative, `/`-separated, root = `""` |
+
+### Shared objects
+
+- **entry**: `{"path", "kind": "file"|"dir", "node", "blob": <blob id>|null}` (`blob` null for dirs).
+- **change**: `{"kind": "added"|"modified"|"deleted"|"renamed", "path", "from": <old path>|null, "node": <id>|null, "dir": bool}`. For `renamed`, `path` is the new path and `from` the old one. `node` is null only for an added path not yet recorded (status).
+- **checkpoint**: `{"version", "message", "published": bool, "author"}`.
+- **conflict** (one of, by `kind`; `path` is null when the node is trashed):
+  - `name-collision`: `node`, `path` (projected, suffixed), `name` (original), `winner` (node that kept the name);
+  - `content`: `node`, `path`, `winner`, `loser` (op ids), `winner_blob`, `loser_blob` (fetch both with `cat-blob`);
+  - `cycle`, `same-node-move`: `node`, `path`, `winner`, `loser`;
+  - `revived`: `node`, `path`, `delete`, `move`;
+  - `edit-revived`: `node`, `path`, `edit`, `delete`;
+  - `invalid-op`: `op`.
+- **sync warning**: `{"reason": "equivocation"|"lamport-violation"|"corrupt-blob"|"duplicate-replica", "peer", "author"|null, "op"|null, "detail", "stuck": [op ids], "first_seen", "text"}` (`text` = the human line).
+
+## 2. Documents
+
+| command | keys after `schema`, `command` (then `warnings`) |
+|---|---|
+| `status [--ignored]` | `root`; `head {version, ops, checkpoints, published}`; `workdir {state, version, behind_ops, pinned, interrupted_checkout, clean}`; `watch {running, pid}`; `conflicts`; `sync_warnings`; `pending_ops`; `peers` (paths); `changes`; `blocked` (`[{path, with: [{path, node}]}]`, D-019); `unmaterialized` (paths); `tracked_but_ignored` (paths); `ignored` (`[{path, dir}]`, top-most of each ignored subtree; always present, `--ignored` changes nothing) |
+| `ls [-l] [path]` | `path` (the listed dir), `entries` (every entry below it, recursively, full paths, sorted) |
+| `show [-l] <version>` | `version`, `messages` (checkpoint messages on it), `entries` |
+| `log` | `checkpoints` (newest first; local then published-only, as the human `log`) |
+| `log --path <path>` | `path`, `node`, `kind`, `blob` (head content), `checkpoints` (each + `path` and `blob` of that node in that version; only versions where the node is live), `ops` (every op on the node, newest first: `{op, kind: "create"|"move"|"set-content"|"delete", parent?, name?, blob?}`) |
+| `warnings` | `sync_warnings`, `pending` (`[{op, peer}]`) |
+| `cat <version> <path>` | `version`, `path`, `node`, `blob`, `size`, `encoding: "base64"`, `content` |
+| `cat-blob <blob id>` | `blob`, `size`, `encoding`, `content` |
+| `record [-m <msg>]` | `recorded` (bool), `changes` (with the new nodes of added paths), `head`, `checkpoint` (null without `-m`) |
+| `checkout [--force] [<version>]` | `version`, `written`, `removed`, `at_head` |
+| `commit -m <msg>` | `checkpoint` |
+| `help` / `--version` | `text` / `version` (`command` is `"help"` / `"version"`) |
+| any other (`init`, `mkdir`, `touch`, `mv`, `rm`, `sync`, `publish`, `peer`, `reid`) | `output`: the human lines, as an array (content not stable) |
+
+`workdir.state`: `"at-head"` (the working directory is head), `"behind"` (head has `behind_ops` ops the working directory lacks; after a sync; `checkout` fixes it), `"pinned"` (`checkout <old id>`; `pinned` holds that version; the watcher pauses), `"unknown"` (the index base does not resolve). `interrupted_checkout` true means run `checkout`.
+
+Without `--json`, `cat` and `cat-blob` write the raw bytes to stdout (the easiest way for a tool to read a file version); errors are then human text.
+
+## 3. `watch --json` events
+
+One object per line: `{"schema":1,"event":"<name>",...}`. stderr stays empty unless the watcher fails to start (then the error document, exit 1).
+
+| event | keys |
+|---|---|
+| `started` | `root`, `pid`, `peers` (count) |
+| `recorded` | `changes`, `head` |
+| `checked-out` | `version`, `written`, `removed`, `at_head`, `reason`: `"incoming"` (ops from a peer applied) or `"resume-interrupted"` |
+| `synced` | `peer`, `received {ops, blobs, checkpoints}`, `sent {…}` (only syncs that moved something) |
+| `deferred` | `paths`: tracked files missing while their editor sidecar exists (save in progress, Repository-Semantics §1.6.1) |
+| `paused` | `pinned` (version) — once per pause |
+| `resumed` | — |
+| `warning` | `message` |
+| `error` | `stage` (`auto-record`, `apply`, `sync`), `message`, `peer` (sync) — the watcher keeps running |
+| `stopped` | — (SIGINT/SIGTERM, exit 0) |
+
+## 4. For the VS Code extension (#38)
+
+- Poll `status --json` for the status bar: `workdir.state` / `behind_ops`, `watch.running` / `watch.pid`, `conflicts` (with `winner_blob` / `loser_blob` for a diff), `blocked`, `unmaterialized`, `warnings`.
+- Timeline for a file: `log --json --path <p>` (checkpoints + every `set-content` op with its blob), then `cat-blob <blob>` (raw) for a version's bytes, or `cat <version> <p>`.
+- Run the watcher as a child with `watch --json` and read events.
+- Every error is `error.code` on stderr with exit 1.

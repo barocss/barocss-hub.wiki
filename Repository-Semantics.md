@@ -64,6 +64,13 @@ Ignore rules act only on the **working-directory scan** (record, status, checkou
 - **Sync:** unaffected (§4 exchanges ops/blobs/checkpoints; rules are not consulted).
 - Code: `hub-cli` `ignore.rs`, `wd::scan_all`, `wd::plan` (`PlanOpts::ignored`); tests `crates/hub-cli/tests/ignore.rs`, `ignore_prop.rs`, unit tests in `ignore.rs`.
 
+#### 1.6.1 Built-in default ignores and editor saves (#37)
+
+- **[decision-proposal]** (#37) Built-in defaults, parsed as the first lines of every `.hubignore` (so a `!pattern` in the file re-includes one; last match wins), and applied even with no `.hubignore`: `*.swp` `*.swo` `*.swn` `*.swx` (vim swap), `4913` (vim write probe), `*~` (vim/emacs backup), `.#*` (emacs lock), `#*#` (emacs auto-save), `*___jb_tmp___` `*___jb_old___` (JetBrains safe write), `.~lock.*#` (LibreOffice lock), `.goutputstream-*` (GNOME GIO atomic replace), `.DS_Store` `Thumbs.db` `desktop.ini` (OS folder metadata). The #24 rule holds: a path already tracked stays tracked even if a default matches it. Code: `ignore::DEFAULTS`.
+- **Observed behavior** (tests `crates/hub-cli/tests/editor.rs`, simulated with the real binary): vim `backupcopy=no` (`4913` probe, `.x.swp`, rename x→x~, write x, delete x~), a VS Code-style atomic write (temp + rename over x) and JetBrains safe write (x___jb_tmp___, x→x___jb_old___, tmp→x, delete old) are each recorded, by `record` and by `watch`, as one `modified` change of the **same node**; no temp file is recorded. The scan is path-based, so a new inode at the same path is a content edit; the temps never reach rename detection because they are ignored.
+- **[decision-proposal]** (#37) **Watch defers during a save.** If a tracked file is missing while its own `x~`, `x___jb_old___` or `x___jb_tmp___` exists, a watch step records nothing (event `deferred`) and retries, for at most 5 s (`HUB_WATCH_SAVE_WAIT_MS`); after that the delete is recorded (a real delete with a lingering backup is not blocked forever). Without it, a save whose "file absent" window is longer than `--debounce` is recorded as delete + create (a new NodeId) — shown by `slow_save_without_deferral_is_delete_plus_create`.
+- **Hypothesis (unverified):** the exact temp names VS Code uses for atomic saves are not in the list; the rename is atomic, so its temp is only visible mid-save and the debounce covers it. A real editor trace would confirm.
+
 ## 2 Operation model
 Inputs: §1, Discussion #6 (research #2). Labels as above.
 

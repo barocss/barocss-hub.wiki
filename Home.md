@@ -6,3 +6,4 @@ Pages: [[Vision]] · [[Architecture]] · [[Repository-Semantics]] · [[Decisions
 Validation command: `cargo test --workspace`
 
 - [[Performance]]: scale benchmark results and bottlenecks (#27)
+- [[CLI-JSON]]: `--json` output schema 1 for tools and the VS Code extension (#37)
