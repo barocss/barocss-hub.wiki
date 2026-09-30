@@ -218,3 +218,24 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Context:** VS Code extension ([D-034](#d-034-alpha-includes-a-vs-code-extension-mvp)), after the real-install test (#41).
 - **Decision:** The extension's `autoStartWatch` setting defaults to true.
 - **Decided by:** human (2026-09-30), in the Hub Planner session.
+
+## D-041 Peers merge into remotes
+- **Context:** Remote sync spec (#42, E-R1). Local peers and remotes overlapped.
+- **Decision:** Peers are merged into remotes. The `peer` command is removed, and same-machine folders are added with `remote add <name> file://…`. Existing `.hub/peers` is migrated automatically.
+- **Decided by:** human (2026-09-30), in the Hub Planner session.
+
+## D-042 Bare repo layout is `<dir>/.hub/`
+- **Context:** #42, E-R2. Layout of a server-side repo with no working directory.
+- **Decision:** A bare repo is `<dir>/.hub/`, the same as a normal repo but without a working directory.
+- **Decided by:** human (2026-09-30), in the Hub Planner session.
+
+## D-043 `serve --read-only` is in the alpha
+- **Context:** #42, E-R4.
+- **Decision:** `serve --read-only` ships in the alpha. It refuses all pushes with `forbidden`.
+- **Decided by:** human (2026-09-30), in the Hub Planner session.
+
+## D-044 Remote sync is automatic once a remote exists
+- **Context:** #42, E-R5. Relation to [D-039](#d-039-background-service-ships-with-remote-sync) and [D-040](#d-040-vs-code-autostartwatch-defaults-to-true).
+- **Decision:** Remote sync runs automatically whenever a repo has a remote, for both the background service and the VS Code auto-start. Adding a remote is the opt-in.
+- **Open:** E-R3 (HTTP auth).
+- **Decided by:** human (2026-09-30), in the Hub Planner session.
