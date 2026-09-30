@@ -41,7 +41,7 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
   | `unsupported` | a scheme or feature that is not implemented or not negotiated (`https://` remotes, `RefMoves`) |
   | `forbidden` | refused by the server: path confinement (`--root`, `..`, `~user`, symlink escape), a bad forced command, or a write to a `serve --read-only` server |
   | `bare` | `record`, `checkout`, `mkdir`, `touch`, `mv`, `rm`, `watch` in a bare repository (D-042) |
-  | `untrusted-remote` | first contact with an ssh remote from `.hub/remotes` that this user never added or trusted on this machine, with no terminal to ask (or `--json`) and no `--yes` (#45, [[Remote-Sync]] §5.9.7); fix: check it, then `remote trust <name>` or `sync --yes <name>` |
+  | `untrusted-remote` | first contact with a remote (ssh or `file://`) from `.hub/remotes` that this user never added or trusted from this repository (the key includes the local repository; migrated peers start untrusted), with no terminal to ask (or `--json`) and no `--yes` (#45, [[Remote-Sync]] §5.9.7); fix: check it, then `remote trust <name>` or `sync --yes <name>` |
   | `error` | anything else (internal) |
 - **Exit status** (human and JSON): `0` success; `1` any command error; `2` the current directory cannot be read. A closed stdout (EPIPE) exits 0 quietly.
 - **Human mode errors** are `barocss-hub: <message>` on stderr (was `hub: `).
