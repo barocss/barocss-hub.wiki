@@ -278,3 +278,11 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Reconciled:** this supersedes the earlier Hub Compute session answer ("suppress repeat reports only, no re-author"). The user chose both D-049 and D-050.
 - **Issue:** #49.
 - **Decided by:** human (2026-10-14), reconciled in the Hub Planner session.
+
+## D-051 Divergence digest: per-author SHA-256 sequence digest
+- **Context:** #46 R2. Detecting silent divergence of copied repos ([D-049](#d-049-reid---rescue-recovers-a-copied-repos-rejected-edits)) needs a content digest in Have, without breaking [D-026](#d-026-performance-targets).
+- **Decision:** Full-replica sync uses a per-author SHA-256 **sequence** digest over the shared down-closure K, in `<` order, in 16,384-op chunks. It is collision-resistant, so it isn't exposed to Wagner's attack, and it stays within D-026.
+- **Reserved:** LtHash16 (BLAKE3 XOF elements, n=1024 u16) is implemented but reserved for partial replicas (#47, D_r(B)+D_r(W)). It goes on the wire later, behind its own Hello feature.
+- **Not done:** no D-026 exception, and no on-disk LtHash cache.
+- **New dependency:** `blake3 =1.8.2` (pinned).
+- **Decided by:** human (2026-10-14), in the Hub Compute session.
