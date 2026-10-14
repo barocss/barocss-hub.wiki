@@ -36,7 +36,7 @@ This page is Repository-Semantics **§5 Remote transport** (it extends §4 and d
 | 0x0E | `Error` | both | `code` `s<message>` `fatal(0\|1)` | 5.2.6 |
 | 0x0F | `Progress` | both | `phase` `done` `total\|-` | UI only, optional |
 | 0x10 | `Bye` | both | — | clean close |
-| 0x11 | `Sums` | answerer | `*` or resolved ids, then `<replica> <count> <sum>` lines | #46 divergence digest (5.2.8); only if feature `digest` negotiated |
+| 0x11 | `Sums` | answerer | `*` or resolved ids, then `<replica> <count> <checksum>` lines | #46 divergence digest (5.2.8); only if feature `digest` negotiated |
 - Unknown frame types: a fatal `Error protocol` unless the type is in a feature the peer announced (5.2.3). So adding types needs a feature flag or a protocol bump.
 
 ### 5.2.3 Handshake and capability negotiation [decision-proposal]
@@ -65,8 +65,9 @@ Source: user decision [D-050](Decisions#d-050-already-reported-rejections-are-no
 
 ### 5.2.8 Divergence digest (Issue #46) [decision-proposal]
 - Feature `digest`. Only when **both** `Hello`s carry it.
-- Frame `0x11 Sums`, answerer → requester, sent right after receiving `Have` and before the first `Ops`. Payload: first line `*` (every id of the requester's frontier resolves here) or the resolved id list (`F_A ∩ V_B`, `-` if empty); then one line per author replica with ops in `K`: `<replica 32hex> <count> <sum 64hex>` (sorted by replica, ≤ `max_list` lines). `sum` = Σ SHA-256(canonical op) mod 2^256 over the ops of `K = downclose(resolved)` authored by that replica (Repository-Semantics 4.12). The canonical op hash input is length-prefixed binary (`id`, sorted `deps`, payload tag and fields), independent of the text encoding.
+- Frame `0x11 Sums`, answerer → requester, sent right after receiving `Have` and before the first `Ops`. Payload: first line `*` (every id of the requester's frontier resolves here) or the resolved id list (`F_A ∩ V_B`, `-` if empty); then one line per author replica with ops in `K`: `<replica 32hex> <count> <checksum 64hex>` (sorted by replica, ≤ `max_list` lines). `checksum` = the per-author **sequence digest** `S_r(K)` of `K = downclose(resolved)` (SHA-256 over 16 384-op position chunks in `<` order; Repository-Semantics 4.12). Review R2 replaced the earlier plain 256-bit sum (vulnerable to Wagner's attack; never released). The additive LtHash16 is reserved for partial replicas behind a future feature. The canonical op hash input is length-prefixed binary (`id`, sorted `deps`, payload tag and fields), independent of the text encoding.
 - Requester: compares with its own sums over `downclose(resolved)`. Mismatch → localization with ordinary `Need` frames (newest first, ≤ 1024 ids per round, stop at the first new equivocation), then `Done ops`; at persist, a new equivocation stops the session with `duplicate-replica` after persisting only the warnings. No new frame is needed for the evidence: the peer's own `Ops` answer is the evidence (R5).
+- Review R1: when one side stops with a fatal `Error` and closes while the other is still writing, the writer reads the buffered `Error` frame and reports the peer's code (for example `duplicate-replica` with the `reid` hint), not `io`; `file://` also prefers the far end's error.
 - Both halves use it, so the server also detects divergence in the push half when the pull half did not stop first.
 - Old peers: no `Sums`, no detection (as pre-#46). An old peer ignores the unknown feature name in `Hello`; it never sees frame `0x11`.
 - Cost: hashing every op once per side per session (derived at load, nothing stored), one `Sums` frame per half.

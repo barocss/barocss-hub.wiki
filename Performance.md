@@ -328,3 +328,13 @@ Release build, macOS (14 cores), develop `c8be24d` (old) vs `hub/issue-46` (new)
 | 1.02M | 0.990 → 1.039 s (+4.9 %, code path unchanged: noise) | 0.829 → 0.823 s (-0.8 %) | 36.0 → 37.0 s (+2.8 %) | 7.59 → 7.69 s (+1.3 %) |
 
 The first version (single-threaded hashing plus a per-op hash memo and a set of the delta's ids) gave +11.4 % (sync into empty) and +9.0 % (no-op sync) at 1M. That is over D-026's 10 % bar, so it was replaced by parallel hashing without a memo and a merge walk for `K`.
+
+### #46 repair (Review R2), 2026-10-14
+Same setup (develop `c8be24d` vs the repaired `hub/issue-46`, interleaved, medians of 5). The machine had a load average of about 9 from other sessions.
+- **LtHash16 on the wire** (2 KiB BLAKE3 XOF per op, about 2.1 µs/op/core): no-op sync at 1M ops was +11.8 % and +12.3 % in two runs, over D-026's 10 %. Rejected for the full-replica path.
+- **SHA-256 sequence digest on the wire** (final):
+
+| ops | status | record (1 edit) | sync into empty | no-op sync |
+|---|---|---|---|---|
+| 110k | 0.331 → 0.325 s (-1.7 %) | 0.331 → 0.334 s (+1.0 %) | 17.06 → 17.20 s (+0.8 %) | 1.559 → 1.658 s (+6.4 %) |
+| 1.02M | 1.082 → 1.047 s (-3.2 %) | 0.814 → 0.788 s (-3.2 %) | 38.61 → 38.64 s (+0.1 %) | 8.650 → 8.279 s (-4.3 %) |
