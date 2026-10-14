@@ -239,3 +239,25 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Decision:** Remote sync runs automatically whenever a repo has a remote, for both the background service and the VS Code auto-start. Adding a remote is the opt-in.
 - **Open:** E-R3 (HTTP auth).
 - **Decided by:** human (2026-09-30), in the Hub Planner session.
+
+## D-045 `sync` exits non-zero when the server rejects ops
+- **Context:** #45. Rejected ops ([D-008](#d-008-rejected-ops-are-surfaced-naming-the-peer)) during remote sync.
+- **Decision:** `sync` exits with a dedicated non-zero code when the server rejects ops. watch, the background service and VS Code show a warning.
+- **Decided by:** human (2026-10), see #45.
+
+## D-046 Trust store location
+- **Context:** #45. Where the remote trust store lives.
+- **Decision:** `~/Library/Application Support/barocss-hub/` on macOS, `$XDG_CONFIG_HOME/barocss-hub/` on Linux.
+- **Decided by:** human (2026-10), see #45.
+
+## D-047 `file://` remotes are trust-gated
+- **Context:** #45. Review reproduced an attack through untrusted `file://` remotes, reversing the earlier proposal.
+- **Decision:** `file://` remotes are trust-gated. The trust key is the canonical local repo plus the target. Peers migrated by [D-041](#d-041-peers-merge-into-remotes) start untrusted.
+- **Decided by:** human (2026-10), see #45.
+
+## D-048 Product direction B: online-first + CRDT ops + thin clients
+- **Context:** Product direction review after Anthropic's Scion post (2026-10-13). See #47.
+- **Decision:** Direction **B**. The server is the authoritative always-on replica. Clients hold only what they need and send ops in real time. The CRDT/convergence model stays: no merge, no merge queue. Short disconnects are buffered.
+- **Rejected:** A (offline-first full replicas). C (server-side merge, like Scion).
+- **Follow-up:** spec Issues #47 (architecture) and #48 (text content CRDT, so concurrent edits to the same file merge). #44 (background service) is held for re-scoping under this decision.
+- **Decided by:** human (2026-10), see #47.
