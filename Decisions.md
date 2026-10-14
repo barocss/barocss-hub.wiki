@@ -267,3 +267,14 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Decision:** Add `barocss-hub reid --rescue`. The copied repo takes a fresh replica id and re-authors its lost edits as NEW ops under that id, on top of the server's version. Nothing is lost and the repeated exit 3 stops.
 - **Issue:** #49 (after #46, before #47/#48).
 - **Decided by:** human (2026-10-14), in the Hub Planner session.
+- **Reconciled:** the user first answered differently in the Hub Compute session ("suppress repeat reports only"). After reconciling, they chose both; see [D-050](#d-050-already-reported-rejections-are-not-re-reported). The Compute-session answer is superseded.
+
+## D-050 Already-reported rejections are not re-reported
+- **Context:** Under [D-045](#d-045-sync-exits-non-zero-when-the-server-rejects-ops), the same rejected ops would warn and exit 3 on every sync. Decided in addition to [D-049](#d-049-reid---rescue-recovers-a-copied-repos-rejected-edits).
+- **Decision:** Local `.hub` keeps a per-peer memory of already-reported rejected OpIds. A rejection reported once isn't re-warned and doesn't exit 3 again; only NEW rejections are reported.
+  - The match is on the exact (OpId, rejected-payload hash, reason), so a new equivocation is never hidden.
+  - `warnings` lists suppressed rejections, and `warnings --clear-reported` resets them.
+  - `reid --rescue` clears the entries it resolves.
+- **Reconciled:** this supersedes the earlier Hub Compute session answer ("suppress repeat reports only, no re-author"). The user chose both D-049 and D-050.
+- **Issue:** #49.
+- **Decided by:** human (2026-10-14), reconciled in the Hub Planner session.
