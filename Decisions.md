@@ -261,3 +261,9 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Rejected:** A (offline-first full replicas). C (server-side merge, like Scion).
 - **Follow-up:** spec Issues #47 (architecture) and #48 (text content CRDT, so concurrent edits to the same file merge). #44 (background service) is held for re-scoping under this decision.
 - **Decided by:** human (2026-10), see #47.
+
+## D-049 `reid --rescue` recovers a copied repo's rejected edits
+- **Context:** #46 detects a copied repo whose ops under the shared replica id were rejected. Until now it could only exit 3 repeatedly. Refines [D-024](#d-024-hub-reid-scope-before-recording-only) ("reid only before recording").
+- **Decision:** Add `barocss-hub reid --rescue`. The copied repo takes a fresh replica id and re-authors its lost edits as NEW ops under that id, on top of the server's version. Nothing is lost and the repeated exit 3 stops.
+- **Issue:** #49 (after #46, before #47/#48).
+- **Decided by:** human (2026-10-14), in the Hub Planner session.
