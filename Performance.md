@@ -318,3 +318,13 @@ Once the bottlenecks were clear, the runs were cut to fit the time budget. The o
 
 ## Rerun
 See `crates/hub-bench/README.md` on the branch: `cargo build --release`, then for example `caffeinate -i timeout -s KILL 1500 target/release/hub-bench files --root <dir> --n 1000,10000 --timeout 600`. The cases are `files`, `ops`, `delta`, `blobs`, `watch` and `scenario`. The bench is a separate binary with `test = false`, so it never runs under `cargo test`.
+
+## #46 divergence digest (2026-10-14)
+Release build, macOS (14 cores), develop `c8be24d` (old) vs `hub/issue-46` (new), the same repository for both (no format change), runs interleaved old/new, median of 5. The repo has 10k files, edited in rounds; the ops are `SetContent`. Sync is `file://` (both sides in one process).
+
+| ops | status | record (1 edit) | sync into empty | no-op sync |
+|---|---|---|---|---|
+| 110k | 0.372 → 0.367 s (-1.3 %) | 0.339 → 0.344 s (+1.5 %) | 18.9 → 19.3 s (+2.1 %) | 1.60 → 1.63 s (+1.9 %) |
+| 1.02M | 0.990 → 1.039 s (+4.9 %, code path unchanged: noise) | 0.829 → 0.823 s (-0.8 %) | 36.0 → 37.0 s (+2.8 %) | 7.59 → 7.69 s (+1.3 %) |
+
+The first version (single-threaded hashing plus a per-op hash memo and a set of the delta's ids) gave +11.4 % (sync into empty) and +9.0 % (no-op sync) at 1M. That is over D-026's 10 % bar, so it was replaced by parallel hashing without a memo and a merge walk for `K`.
