@@ -485,6 +485,8 @@ Ignore rules (§1.6, #24) do not affect sync: they apply only to the working-dir
 
 **Sync persist order** (per side, after both in-memory pulls finish): 1. blobs of new applied and pending `SetContent` ops; 2. new ops appended in `<` order; 3. `pending.log` and `warnings.log` rewritten; 4. new published checkpoints appended. Any prefix of this sequence is a valid repository; rerunning the sync sends the rest (tests `interrupted_sync_is_valid_and_rerun_completes`, `sync_prop` with randomized in-process interruptions, #23).
 
+- **Note (#50):** the reported-rejections memory (Remote-Sync 5.2.7.1) identifies a rejected payload by SHA-256 of the op's text encoding, not by this section's binary hash. It's a local, single-encoding cache and never compared across repositories.
+
 ### A.1 Durability contract and barrier order (#29) [decision-proposal]
 **Contract (unchanged by #29, now explicit).** (1) When a hub command exits 0, everything it wrote is durable: it survives a process crash *and* a power loss. (2) After a crash or power loss at any point, `.hub/` opens as a valid, causally closed version (every op's deps and every `SetContent` blob present). (3) Rerunning the interrupted command (or `barocss-hub checkout` with no id, for a checkout) converges. Nothing a command had not yet acknowledged is promised to survive; everything an earlier successful command acknowledged is.
 
