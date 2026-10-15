@@ -19,7 +19,7 @@ A node is `{id, kind, parent, name, content}`. `kind` is immutable for the lifet
 | `Directory` | a node id | UTF-8 name, no `/`, not `.`/`..`, non-empty | none; children are derived from other nodes' `parent` |
 | `File` | a node id | as above | see below |
 - **[decision-proposal]** File content is one of: `Bytes` (opaque blob, whole-value replace, last-writer by causal order + id tie-break) or `Text` (a sequence CRDT). The variant is fixed at creation.
-- **[open question]** Which text sequence CRDT (Automerge text, Loro text, Fugue, custom) and whether line- or char-granular. Deferred to research.
+- **[open question]** Which text sequence CRDT (Automerge text, Loro text, Fugue, custom) and whether line- or char-granular. Deferred to research. **Proposed answer: §7 [[Text-CRDT]]** (#48): in-house FugueMax, line-level first; text-ness per edit (epochs), not fixed at creation (contradiction with the bullet above noted in 7.4.1).
 - **[open question]** Symlinks, executable bit, and other metadata. Not in v0.
 - **[decision-proposal]** A node may never have `kind = Root` other than `ROOT`.
 
@@ -109,6 +109,7 @@ Inputs: §1, Discussion #6 (research #2). Labels as above.
     - If `x` is live anyway (e.g. a concurrent move revives it, [D-001](Decisions#d-001-move-vs-delete-move-revives), row 15), there is nothing to revive and no `edit-revived`.
     - `edit-revived` is informational: D is not a loser (2.6 #5 unaffected).
     - **[escalation] E-12** (#20) Reviving a deleted **ancestor** `d` also brings back `d`'s other children, which the deleter meant to delete. Alternative: move only `x` out to `d`'s pre-delete parent (like the [D-001](Decisions#d-001-move-vs-delete-move-revives) descendant case: `d` stays deleted, but `x`'s path changes). The implementation follows the text above (restore `d`); a product decision is requested.
+  - Text files (#48): concurrent text edits merge instead of producing `content` conflicts; epoch rule and `TextEdit` in §7 [[Text-CRDT]] 7.4.3/7.4.4 [decision-proposal].
   - (Code: `tree::{BlobId, BlobStore, Payload::SetContent, Conflict::{Content, EditRevived}}`, `evaluate`, `revive_by_edits` (shared with `Replica`); `projection::Projection.blobs`; tests `crates/hub-core/tests/content.rs`.)
 
 ### 2.4 Concurrent move rule (cycles, same-node races)
@@ -502,6 +503,9 @@ Source: user decision [D-049](Decisions#d-049-reid---rescue-recovers-a-copied-re
 
 ## 6 Online-first, thin clients (Issue #47, [D-048](Decisions#d-048-product-direction-b-online-first--crdt-ops--thin-clients))
 Specified on its own page: [[Online-First]]. It refines §4.5 for partial replicas (the blob-remote rule, 6.2.3) and changes no other convergence rule.
+
+## 7 Text content CRDT (Issue #48)
+On its own page: [[Text-CRDT]].
 
 ## Appendix A On-disk format v0 (#23)
 `.hubignore` (#24) lives in the working directory, not `.hub/`: it is a tracked file, not part of the on-disk format; see §1.6.

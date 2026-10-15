@@ -153,7 +153,7 @@ The rule: a thin client must be able to run **every §4.5 check that applies to 
   - Proposal: 1 + 2 for the alpha, 4 as a deployment option later.
 
 ## 6.6 Hook-in point for the text CRDT (#48), interfaces only
-Nothing here chooses the CRDT; #48 does. The interfaces below are where it plugs in, so #47's work does not block on it.
+Nothing here chooses the CRDT; #48 does: see [[Text-CRDT]] (§7), which answers 6.13's #48 questions (7.5.2 Q3, 7.7 Q4, 7.10 Q5, 7.9 Q6, 7.11 Q1/Q2) and replaces `seed(blob)` by the virtual seed (7.4.2). The interfaces below are where it plugs in, so #47's work does not block on it.
 - **Op model**: new `Payload` variant(s) for text edits (or a per-file sub-log; #48 decides), authored with ordinary `OpId`s and deps, so they flow through `Ops` frames, Lamport checks, digests (`h(o)` covers them) and acks unchanged.
 - **Content model trait** (in `hub-core`, sketch):
   - `fn is_text(node, attrs) -> bool` (#48's rule);
