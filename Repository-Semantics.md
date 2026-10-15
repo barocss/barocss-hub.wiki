@@ -491,6 +491,7 @@ Source: user decision [D-049](Decisions#d-049-reid---rescue-recovers-a-copied-re
 - **`--dry-run`** prints the plan (old id, `R`, the files that differ, the backup path) under a shared lock and writes nothing: `.hub/` and the working tree stay byte-identical.
 - **Trust.** The trust key (#45) is the canonical `.hub/` path plus the remote; the replica id is not part of it, so trust survives the rescue.
 - **Old binaries.** `.hub/rescue/` is a new directory that pre-#49 binaries never read, list or remove (verified with develop `714faf0`). A pre-#49 binary does not honor `current`, so running it mid-rescue is as unsafe as any concurrent tool: documented.
+- **Observed (#49 implementation):** after an online rescue the confirming sync pulls the server's `X'`, so the working directory is one version behind head (same bytes; `checkout` writes nothing) and `status` shows the content conflict `X'` overwritten by the rescued op. An old binary (develop `714faf0`) runs status/record/sync/warnings/checkout on a rescued repository and leaves `.hub/rescue/` byte-identical.
 - **Testable properties:** the #46 repro → rescue → next sync exits 0, the server has the copy's content at head and the original's in history, the backup holds the copy's bytes; an untouched copy (just a reid); deletes and moves; a crash (kill -9 via crash points) at every stage, then rerun converges to the same result; dry-run byte-identical; rescue offline, then sync; rerun after success is a no-op; no repeated exit 3.
 
 ## Appendix A On-disk format v0 (#23)
