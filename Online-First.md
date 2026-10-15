@@ -84,7 +84,7 @@ The rule: a thin client must be able to run **every §4.5 check that applies to 
 
 ### 6.2.5 Bounded cache and eviction
 - **[decision-proposal]** The cache is `.hub/blobs/` on a thin client, with a byte budget `cache_max` (**[decided]** (E-B3, [D-052](Decisions#d-052-online-first-escalations-e-b1e-b9)) default; proposal: 2 GiB or 10 % of free disk, whichever is smaller).
-- **Never evictable** (pinned): blobs named by an outbox op (unacked own content); the content of a materialized path whose working file differs from the indexed blob (a dirty file needs its base for `status`); blobs of paths the user pinned for offline (`sparse pin`).
+- **Never evictable** (pinned): blobs named by an outbox op (unacked own content); the content of a materialized path whose working file differs from the indexed blob (a dirty file needs its base for `status`); blobs of paths the user pinned for offline (`sparse pin`). **Text seeds (#54 Review, [[Text-CRDT]] 7.11, #47 E-B3) [decided: stated rule; implemented in O2]**: the epoch seed blob of every text doc referenced by `.hub/snapshot` (snapshot v2 references seeds by blob id) or held by a live `TextDoc` is pinned. Evicting one requires first invalidating (removing) the snapshot that references it and dropping the doc.
 - **Evictable**: everything else, least-recently-materialized first. An evicted blob is remote-held; re-reading fetches it again.
 - Window ops below a base are dropped at rebase (6.2.2); the ledger is never evicted; warnings are kept as today.
 - **[decision-proposal]** Eviction never changes state: it removes bytes whose id is still in state. Property 6.10 #6.
