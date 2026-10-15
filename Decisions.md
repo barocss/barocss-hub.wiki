@@ -289,3 +289,38 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Not done:** no D-026 exception, and no on-disk LtHash cache.
 - **New dependency:** `blake3 =1.8.2` (pinned).
 - **Decided by:** human (2026-10-14), in the Hub Compute session.
+
+## D-052 Online-First escalations E-B1..E-B9
+- **Context:** [[Online-First]] §6.12, spec #47 (direction B, [D-048](#d-048-product-direction-b-online-first--crdt-ops--thin-clients)). All decided as recommended.
+- **E-B1** HTTP authentication: tokens + SSH-key login. Supersedes the E-R3 open question.
+- **E-B2** Offline limit: 100k ops / 1 GiB / 7 days, then refuse new records.
+- **E-B3** Cache and sparse defaults: `cache_max` = min(2 GiB, 10 % free disk); default sparse set = whole tree.
+- **E-B4** Full replicas (`hydrate`, today's clone) remain supported for users, opt-in.
+- **E-B5** Exactly one server per repo (no promotable/failover servers).
+- **E-B6** No virtual checkout in the alpha; a VS Code `FileSystemProvider` comes first, later.
+- **E-B7** Latency target: p50 ≤ 150 ms / p99 ≤ 300 ms on LAN.
+- **E-B8** The HTTP API may not write without a `base`.
+- **E-B9** API history answers show the principal.
+- **Decided by:** human (2026-10-15), in the Hub Planner session.
+
+## D-053 Text-CRDT escalations E-T1..E-T6, E-T8 (E-T7 held)
+- **Context:** [[Text-CRDT]] §7.14, spec #48. All decided as recommended.
+- **E-T1** Line-level text CRDT in the alpha.
+- **E-T2** `concurrent-edit` notice on by default; identical concurrent edits are not flagged.
+- **E-T3** Overrides via `.hubattributes` with `text` / `binary`.
+- **E-T4** Text size cap 8 MiB, longest-line cap 64 KiB; hard cap 64 MiB for forced text.
+- **E-T5** Lazy one-way format v2 upgrade at the first text op; pre-#48 binaries then refuse the repo. Meets the #33 bar.
+- **E-T6** A server with text ops refuses clients without `text` (`upgrade-required`), including their pushes.
+- **E-T8** No line-ending normalization; `eol=lf` available via attributes.
+- **E-T7 HELD:** not decided. The user's answers conflicted across sessions (defer and refuse as today, vs. auto-record and merge a dirty text file). Pending reconciliation.
+- **Decided by:** human (2026-10-15), in the Hub Planner session.
+
+## D-054 `file://` client↔client remotes stay; guidance routes through the server
+- **Context:** Online-First §6.8 / open question for #51, under direction B.
+- **Decision:** `file://` remotes between clients remain supported. When a server exists, the guidance (docs, hints) routes users through the server.
+- **Decided by:** human (2026-10-15), in the Hub Planner session.
+
+## D-055 Repository-Semantics §1.2 amendment: per-edit text ops
+- **Context:** [[Text-CRDT]] proposed amending Repository-Semantics §1.2 (content granularity).
+- **Decision:** Accepted. Text files are edited per edit with a separate `TextEdit` op. Everything else stays whole-file `SetContent`.
+- **Decided by:** human (2026-10-15), in the Hub Planner session.
