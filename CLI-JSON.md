@@ -36,12 +36,13 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
   | `io` | i/o failure (also: the current directory cannot be read, exit 2; a transport failure: ssh exited, connection closed, with the ssh stderr tail) |
   | `protocol` | wire protocol violation: no `BHUBWIRE` preamble (not barocss-hub, or a login banner), malformed or unexpected frame (#43) |
   | `version-mismatch` | no common wire protocol version with the remote (both ranges in the message) |
-  | `limit` | a wire limit was exceeded (frame, chunk, list, blob size, or an existing record larger than the remote accepts; the message names the op) |
+  | `limit` | a wire limit was exceeded (frame, chunk, list, blob size, or an existing record larger than the remote accepts; the message names the op); also (#54) an op this replica authors whose encoded record exceeds `TEXT_OP_MAX` (192 KiB): refused before anything is written ([[Text-CRDT]] 7.4.1 chained saves) |
   | `timeout` | the remote sent nothing within the step timeout (60 s, `Hello` 15 s) or the server session wall time (1 h) ran out |
   | `unsupported` | a scheme or feature that is not implemented or not negotiated (`https://` remotes, `RefMoves`) |
   | `forbidden` | refused by the server: path confinement (`--root`, `..`, `~user`, symlink escape), a bad forced command, or a write to a `serve --read-only` server |
   | `bare` | `record`, `checkout`, `mkdir`, `touch`, `mv`, `rm`, `watch` in a bare repository (D-042) |
   | `untrusted-remote` | first contact with a remote (ssh or `file://`) from `.hub/remotes` that this user never added or trusted from this repository (the key includes the local repository; migrated peers start untrusted), with no terminal to ask (or `--json`) and no `--yes` (#45, [[Remote-Sync]] §5.9.7); fix: check it, then `remote trust <name>` or `sync --yes <name>` |
+  | `upgrade-required` | (#54, D-053 E-T6) sync stopped: the peer lacks wire feature `text` and the ops it is missing (pull) or would receive (push, mixed remotes) include text edits; fatal for the session, nothing persisted; fix: upgrade barocss-hub on the side that lacks it ([[Remote-Sync]] 5.2.3, [[Text-CRDT]] 7.9) |
   | `error` | anything else (internal) |
 - **Exit status** (human and JSON): `0` success; `1` any command error; `2` the current directory cannot be read; `3` `sync` finished but the remote rejected some of this repository's ops that weren't reported before (#50) ([D-045](Decisions#d-045-sync-exits-non-zero-when-the-server-rejects-ops), #45): stdout carries the normal document (with `rejected` non-empty) and stderr no error document. `watch` never exits 3: it emits `rejected` events. A closed stdout (EPIPE) exits 0 quietly.
 - **Human mode errors** are `barocss-hub: <message>` on stderr (was `hub: `).

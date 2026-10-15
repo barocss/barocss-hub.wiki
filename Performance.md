@@ -350,3 +350,21 @@ Release build, Apple M3 Max, branch `hub/issue-53` (commit `b8ace57`), in proces
 | B3, full evaluation | `evaluate_with` over all 10 002 ops (validity, content, conflicts, notices) | 0.23 s; 10 000/10 000 valid; 13 notices | none |
 
 The first `TextDoc` layout (an `OpId` and three `Vec`s per fragment, per-op hash maps) replayed B1 in 0.166 s but used 179.4 MB, which missed the target. The compacted layout uses interned op indices, a byte arena, linked sibling lists and inline one-deleter sets.
+
+## #54 TextEdit storage and wire: Text-CRDT §7.11 B2, B5, B1 rerun (2026-10-15)
+Release build, Apple M3 Max (36 GB), branch `hub/issue-54`, in process on `hub-core` (`caffeinate -i cargo bench -p barocss-hub-core --bench text -- b2`). The workload goes through the incremental text-aware `Replica` and the snapshot v2 payload (Repository-Semantics A.2.9). Memory is the counting allocator's peak (heap bytes).
+
+| bench | workload | result | target |
+|---|---|---|---|
+| B2 open with snapshot | 10 000 files of 2–200 KiB (uniform; 978 MiB of seeds), 1 000 000 `TextEdit`s (20 editors, each an own causal chain; one line inserted per edit at a random seed offset, every 5th edit also deletes the file's previous insert), 1 020 000 ops: read the snapshot file + decode the replica | read 0.13 s + decode 0.68 s = **0.81 s**, peak 3.7 GB during decode | ≤ 1 s: **met** (core payload; see note) |
+| B2 record step | one more `TextEdit` received by the reopened replica (validity, integration, re-derive of its node; includes building `Causality` over 1M ops) | **0.40 s** | ≤ 1 s: **met** |
+| B2 open without snapshot | full replay of the 1.02M ops into a fresh replica (all seeds supplied) | 9.2 s | none (the snapshot is what makes open fit) |
+| B5 snapshot size | the same replica | **1078 MiB** = 978 MiB seeds + 100 MiB for 2 008 848 runs (**52 B/run** over the seeds; the 7.11 hypothesis was ~40 B/run plus live text); encode 0.69 s | measured |
+| B1 line level (rerun) | synthetic automerge-perf equivalent (unchanged from #53) | 0.077 s, 70.4 MB, text matches | ≤ 0.5 s, ≤ 100 MB: met |
+| B1 char level (rerun) | same, one op per character | 0.061 s, 66.5 MB | none |
+| B3 (rerun) | unchanged from #53 | converged; p99 0.0018 ms | met |
+
+- **B1 on the real automerge-perf trace: pending user approval of the download.** The Planner relayed the user's approval (Issue #54 comment), but the Compute session's own download permission was not granted, so the trace was not fetched. B1 is met on the synthetic equivalent only.
+- **Note on B2:** the 0.81 s covers the snapshot file read and the payload decode. The CLI open also checks the 64-bit checksum of the file and binds it to `ops.log` (A.2.3); at 1 GB that pass is not measured here (open question for T3, which brings record/checkout to the CLI).
+- Fixes found by this bench: the first v2 decode took 1.84 s. Per-op `Vec`s for inserted bytes plus a binary search of the log per doc op cost about one cache miss per step. Now there is one arena allocation per doc and one index over the log's text ops, and the doc's internal maps use a fast hasher. Ops that break §2.6 #7 (non-chained authors) make `Causality::precedes` walk the DAG, which made full replay 19 s. That was a bench artifact, since real authors chain their own ops, and it is fixed in the generator.
+- Snapshot size is dominated by the seeds (the epoch blobs' bytes, which also live in `blobs/`). Referencing the epoch blob instead (7.11 alternative) would cut B5 to ~100 MiB but needs the blob read at open. Not done; it is an option if size matters.
