@@ -122,6 +122,7 @@ Format: D-NNN title / context / decision / evidence / date.
 - **Context:** #22. Fixing a copied repo that shares a replica id.
 - **Decision:** `hub reid` fixes a copied repo only before it has recorded under the shared id. The docs say "reid before recording". There is no re-author tool in v0.
 - **Decided by:** human (2026-09-27), in the Hub Planner session.
+- **Refined by D-049 (#49):** ops already recorded under the shared id can now be recovered with `barocss-hub reid --rescue` ([Repository-Semantics 4.13](Repository-Semantics#413-rescue-of-a-copied-repository-reid---rescue-issue-49-d-049-decision-proposal)). Plain `reid` is still "before recording".
 
 ## D-025 Successful reid clears DuplicateReplica warnings
 - **Context:** #22, [D-022](#d-022-duplicatereplica-stops-sync-with-that-replica).
@@ -268,6 +269,7 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Issue:** #49 (after #46, before #47/#48).
 - **Decided by:** human (2026-10-14), in the Hub Planner session.
 - **Reconciled:** the user first answered differently in the Hub Compute session ("suppress repeat reports only"). After reconciling, they chose both; see [D-050](#d-050-already-reported-rejections-are-not-re-reported). The Compute-session answer is superseded.
+- **Spec (#49, decision-proposals for Review):** re-author by effect (not op replay); intended tree = the working directory including unrecorded edits, at head; rescue set from saved equivocation warnings and reported rejections, confirmed by one sync when online; counters floored above the removed ops; staged and crash-safe with a backup in `.hub/rescue/<ts>/`. See [Repository-Semantics 4.13](Repository-Semantics#413-rescue-of-a-copied-repository-reid---rescue-issue-49-d-049-decision-proposal).
 
 ## D-050 Already-reported rejections are not re-reported
 - **Context:** Under [D-045](#d-045-sync-exits-non-zero-when-the-server-rejects-ops), the same rejected ops would warn and exit 3 on every sync. Decided in addition to [D-049](#d-049-reid---rescue-recovers-a-copied-repos-rejected-edits).

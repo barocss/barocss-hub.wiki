@@ -92,8 +92,9 @@ Status: **[decision-proposal]** (#37). Human output is unchanged by this page.
 | `record [-m <msg>]` | `recorded` (bool), `changes` (with the new nodes of added paths), `head`, `checkpoint` (null without `-m`) |
 | `checkout [--force] [<version>]` | `version`, `written`, `removed`, `at_head` |
 | `commit -m <msg>` | `checkpoint` |
+| `reid --rescue [--dry-run] [--offline]` | `dry_run` (bool), `old_replica`, `new_replica` (null in a dry run of a no-op), `rescue` (`[op]`: the removed ops), `files` (`[{path, change: "modified"\|"added"\|"deleted"}]`, the working-tree files that differ from the server-side version), `backup` (path of `.hub/rescue/<ts>/files`, null if nothing was backed up), `recorded` (`changes` as `record`, empty in a dry run), `resumed` (bool), `noop` (bool), `sync` (null when not run; else `{ok, exit, rejected, message}`), `next` (a human hint, e.g. "run `barocss-hub sync`") (#49) |
 | `help` / `--version` | `text` / `version` (`command` is `"help"` / `"version"`) |
-| any other (`init`, `mkdir`, `touch`, `mv`, `rm`, `publish`, `remote`, `reid`) | `output`: the human lines, as an array (content not stable) |
+| any other (`init`, `mkdir`, `touch`, `mv`, `rm`, `publish`, `remote`, plain `reid`) | `output`: the human lines, as an array (content not stable) |
 
 `workdir.state`: `"at-head"` (the working directory is head), `"behind"` (head has `behind_ops` ops the working directory lacks; after a sync; `checkout` fixes it), `"pinned"` (`checkout <old id>`; `pinned` holds that version; the watcher pauses), `"unknown"` (the index base does not resolve). `interrupted_checkout` true means run `checkout`.
 
