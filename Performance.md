@@ -338,3 +338,15 @@ Same setup (develop `c8be24d` vs the repaired `hub/issue-46`, interleaved, media
 |---|---|---|---|---|
 | 110k | 0.331 → 0.325 s (-1.7 %) | 0.331 → 0.334 s (+1.0 %) | 17.06 → 17.20 s (+0.8 %) | 1.559 → 1.658 s (+6.4 %) |
 | 1.02M | 1.082 → 1.047 s (-3.2 %) | 0.814 → 0.788 s (-3.2 %) | 38.61 → 38.64 s (+0.1 %) | 8.650 → 8.279 s (-4.3 %) |
+
+## #53 text CRDT core: Text-CRDT §7.11 B1 and B3 (2026-10-15)
+Release build, Apple M3 Max, branch `hub/issue-53` (commit `b8ace57`), in process on `hub-core` (`caffeinate -i cargo bench -p barocss-hub-core --bench text`). This is a core bench, not a `hub-bench` case, because `hub-bench` never links product code. Memory is the peak of a counting global allocator during the replay (heap bytes, not RSS).
+
+| bench | workload | result | target |
+|---|---|---|---|
+| B1 line level | deterministic synthetic equivalent of the automerge-perf trace (the trace itself is not vendored): 260 000 keystrokes with cursor locality on a ~140 KB document, one `TextEdit` per keystroke (replace the touched line / new line / delete line), replayed into a fresh doc | 0.107 s, 70.4 MB, 254 724 runs, text matches | ≤ 0.5 s, ≤ 100 MB: **met** |
+| B1 char level (reference) | the same keystroke model, one op per character | 0.093 s, 66.5 MB, 234 022 runs | none |
+| B3 | 20 editors × 500 line edits on one 10 000-line file, 20 sync rounds; 3 random causal delivery orders into fresh docs | converged in all 3 orders; integrate per op p50 0.0007 ms, **p99 0.0022 ms**, max 0.196 ms | convergence, p99 ≤ 1 ms: **met** |
+| B3, full evaluation | `evaluate_with` over all 10 002 ops (validity, content, conflicts, notices) | 0.23 s; 10 000/10 000 valid; 13 notices | none |
+
+The first `TextDoc` layout (an `OpId` and three `Vec`s per fragment, per-op hash maps) replayed B1 in 0.166 s but used 179.4 MB, which missed the target. The compacted layout uses interned op indices, a byte arena, linked sibling lists and inline one-deleter sets.
