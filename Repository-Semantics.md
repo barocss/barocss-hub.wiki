@@ -500,6 +500,9 @@ Source: user decision [D-049](Decisions#d-049-reid---rescue-recovers-a-copied-re
 - **Observed (#49 implementation):** after an online rescue the confirming sync pulls the server's `X'`, so the working directory is one version behind head (same bytes; `checkout` writes nothing) and `status` shows the content conflict `X'` overwritten by the rescued op. An old binary (develop `714faf0`) runs status/record/sync/warnings/checkout on a rescued repository and leaves `.hub/rescue/` byte-identical.
 - **Testable properties:** the #46 repro → rescue → next sync exits 0, the server has the copy's content at head and the original's in history, the backup holds the copy's bytes; an untouched copy (just a reid); deletes and moves; a crash (kill -9 via crash points) at every stage, then rerun converges to the same result; dry-run byte-identical; rescue offline, then sync; rerun after success is a no-op; no repeated exit 3.
 
+## 6 Online-first, thin clients (Issue #47, [D-048](Decisions#d-048-product-direction-b-online-first--crdt-ops--thin-clients))
+Specified on its own page: [[Online-First]]. It refines §4.5 for partial replicas (the blob-remote rule, 6.2.3) and changes no other convergence rule.
+
 ## Appendix A On-disk format v0 (#23)
 `.hubignore` (#24) lives in the working directory, not `.hub/`: it is a tracked file, not part of the on-disk format; see §1.6.
 

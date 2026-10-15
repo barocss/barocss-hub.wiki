@@ -260,6 +260,7 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Context:** Product direction review after Anthropic's Scion post (2026-10-13). See #47.
 - **Decision:** Direction **B**. The server is the authoritative always-on replica. Clients hold only what they need and send ops in real time. The CRDT/convergence model stays: no merge, no merge queue. Short disconnects are buffered.
 - **Rejected:** A (offline-first full replicas). C (server-side merge, like Scion).
+- **Spec:** [[Online-First]] (Repository-Semantics §6, #47).
 - **Follow-up:** spec Issues #47 (architecture) and #48 (text content CRDT, so concurrent edits to the same file merge). #44 (background service) is held for re-scoping under this decision.
 - **Decided by:** human (2026-10), see #47.
 
