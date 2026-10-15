@@ -1,4 +1,7 @@
 # Text-CRDT
+
+> **Status:** protocol proposals accepted by Review in #47/#48; escalations decided in [D-052](Decisions#d-052-online-first-escalations-e-b1e-b9)..[D-056](Decisions#d-056-e-t7-dirty-text-files-are-recorded-first-then-merged).
+
 Repository-Semantics **§7**: the text content CRDT (Issue #48, required by [D-048](Decisions#d-048-product-direction-b-online-first--crdt-ops--thin-clients)). It answers the §1.2 open question ("which sequence CRDT, line or char") and fills the hook-in interfaces of [[Online-First]] 6.6. Spec only: no code on develop implements any of this yet.
 
 Labels: **[decided]** (with a D-link) = a recorded user decision; **[decision-proposal]** = proposed here, refinable with evidence; **[open question]**; **[escalation]** = a user-facing choice, listed in 7.14. Research items are marked *known technique* (published), *observed behavior* (seen in develop's code), *hypothesis* (unverified).
@@ -103,7 +106,7 @@ State per epoch is a tree; every element has a parent and a side (`L`/`R`). The 
 
 ### 7.5.3 Checkout of merged text and no-clobber
 - **[decision-proposal]** Checkout writes `materialize(winning epoch, head)` byte-exact (7.1 line endings). All existing safety rules hold unchanged: never overwrite an unrecorded file, a blocked path or an untracked ignored path (#19, #20 D-019, #24, #26), atomic replace, index updated.
-- **[escalation E-T7]** For a **dirty text file** (modified since `V_wd`), proposal: `checkout`/`watch` first record it as a `TextEdit` against `V_wd` (7.5.1), then materialize the merged result, instead of refusing. Today's rule (refuse a dirty file without `--force`) stays the default for bytes. This changes user-visible behaviour of #19/#26 for text files, hence escalated. Without it, a thin client with live remote edits would refuse almost every checkout. Conditions: the dirty bytes are recorded (durable ops) **before** anything is written; the write is the usual atomic replace; and the **flip exception**: if the file's head epoch is bytes (a `SetContent` flip won) or the dirty content is not text, nothing is auto-recorded and checkout refuses as today.
+- **[decided]** (E-T7, [D-056](Decisions#d-056-e-t7-dirty-text-files-are-recorded-first-then-merged)) For a **dirty text file** (modified since `V_wd`), proposal: `checkout`/`watch` first record it as a `TextEdit` against `V_wd` (7.5.1), then materialize the merged result, instead of refusing. Today's rule (refuse a dirty file without `--force`) stays the default for bytes. This changes user-visible behaviour of #19/#26 for text files, hence escalated. Without it, a thin client with live remote edits would refuse almost every checkout. Conditions: the dirty bytes are recorded (durable ops) **before** anything is written; the write is the usual atomic replace; and the **flip exception**: if the file's head epoch is bytes (a `SetContent` flip won) or the dirty content is not text, nothing is auto-recorded and checkout refuses as today.
 - **[open question]** Open editor buffers: the file on disk changes under VS Code; the extension (#41) should reload clean buffers and, for dirty buffers, save-hint + record first. Editor-level live merge is a #41 item.
 
 ## 7.6 Conflicts
@@ -194,7 +197,7 @@ Variants: (a) if H had instead **deleted** `/notes.md` concurrently, the agents'
 - **E-T4** **[decided]** [D-053](Decisions#d-053-text-crdt-escalations-e-t1e-t6-e-t8-e-t7-held): Text size cap 8 MiB and longest-line cap 64 KiB (7.1); hard cap 64 MiB for forced text.
 - **E-T5** **[decided]** [D-053](Decisions#d-053-text-crdt-escalations-e-t1e-t6-e-t8-e-t7-held): Lazy one-way format v2 upgrade at the first text op: pre-#48 binaries then refuse the repo (7.9).
 - **E-T6** **[decided]** [D-053](Decisions#d-053-text-crdt-escalations-e-t1e-t6-e-t8-e-t7-held): A server with text ops refuses clients without `text` (`upgrade-required`) (7.9).
-- **E-T7** Checkout/watch auto-records and merges a dirty text file instead of refusing (changes #19/#26 behaviour for text) (7.5.3).
+- **E-T7** **[decided]** [D-056](Decisions#d-056-e-t7-dirty-text-files-are-recorded-first-then-merged): Checkout/watch auto-records and merges a dirty text file instead of refusing (changes #19/#26 behaviour for text) (7.5.3).
 - **E-T8** **[decided]** [D-053](Decisions#d-053-text-crdt-escalations-e-t1e-t6-e-t8-e-t7-held): No line-ending normalization (proposal) vs an `eol=lf` attribute (7.1).
 
 ## 7.15 Open questions

@@ -1,4 +1,7 @@
 # Online-First
+
+> **Status:** protocol proposals accepted by Review in #47/#48; escalations decided in [D-052](Decisions#d-052-online-first-escalations-e-b1e-b9)..[D-056](Decisions#d-056-e-t7-dirty-text-files-are-recorded-first-then-merged).
+
 **Repository-Semantics §6: online-first, CRDT ops, thin clients.** Issue #47. Input decision: [D-048](Decisions#d-048-product-direction-b-online-first--crdt-ops--thin-clients) (product direction B). This page is the main spec; it extends [[Repository-Semantics]] §1–§4 and [[Remote-Sync]] §5 and does not change their convergence rules. [[Vision]], [[Architecture]] and [[Migration-Path]] were updated to direction B in the same change.
 
 Labels: **[decided]** (with a D-link), **[decision-proposal]** (this spec's proposal; Review/Mentor may accept), **[open question]**, **[escalation]** (a product choice for the human; not decided here). No code was changed for this page. Code references are to develop `714faf0` (`crates/hub-core`, `crates/hub-cli`), plus `hub/issue-49` where noted.

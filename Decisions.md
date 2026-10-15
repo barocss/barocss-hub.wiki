@@ -312,7 +312,7 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **E-T5** Lazy one-way format v2 upgrade at the first text op; pre-#48 binaries then refuse the repo. Meets the #33 bar.
 - **E-T6** A server with text ops refuses clients without `text` (`upgrade-required`), including their pushes.
 - **E-T8** No line-ending normalization; `eol=lf` available via attributes.
-- **E-T7 HELD:** not decided. The user's answers conflicted across sessions (defer and refuse as today, vs. auto-record and merge a dirty text file). Pending reconciliation.
+- **E-T7:** held here, then decided in [D-056](#d-056-e-t7-dirty-text-files-are-recorded-first-then-merged).
 - **Decided by:** human (2026-10-15), in the Hub Planner session.
 
 ## D-054 `file://` client↔client remotes stay; guidance routes through the server
@@ -324,3 +324,11 @@ After #24 (`.hubignore`) comes a local automatic mode, `hub watch`: detect file 
 - **Context:** [[Text-CRDT]] proposed amending Repository-Semantics §1.2 (content granularity).
 - **Decision:** Accepted. Text files are edited per edit with a separate `TextEdit` op. Everything else stays whole-file `SetContent`.
 - **Decided by:** human (2026-10-15), in the Hub Planner session.
+
+## D-056 E-T7: dirty text files are recorded first, then merged
+- **Context:** [[Text-CRDT]] §7.5.3 / §7.14 E-T7, held in [D-053](#d-053-text-crdt-escalations-e-t1e-t6-e-t8-e-t7-held) because answers conflicted across sessions. Reconciled by the user: as the spec proposes.
+- **Decision:** `checkout` / `watch` first record a dirty text file as a `TextEdit` against `V_wd`, then materialize the merged result.
+  - The dirty bytes are durable ops before anything is written; the write is the usual atomic replace.
+  - **Flip exception:** if the file's head epoch is bytes or the dirty content isn't text, nothing is auto-recorded and checkout refuses as today. Bytes keep the #19/#26 rule.
+- **Acceptance:** the implementation must pass kill -9 at every step with no edit loss (the #33 bar).
+- **Decided by:** human (2026-10-15), reconciled in the Hub Planner session.
